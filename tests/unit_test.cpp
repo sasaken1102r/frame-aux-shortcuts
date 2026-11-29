@@ -202,6 +202,19 @@ void testBrightness() {
     expect("明るさ: 値から % に戻す（60% → 60）", std::fabs(brightnessGainToPercent(std::pow(0.6, 2.2)) - 60) < 1e-6);
     expect("明るさ: 値から % に戻す（1.25 → 125、1.001078 → 約 100）",
            std::fabs(brightnessGainToPercent(1.25) - 125) < 1e-9 && std::lround(brightnessGainToPercent(1.001078)) == 100);
+    using W = BrightnessWakeWarning;
+    expect("明るさの注意: 40% 以上は出さない", brightnessWakeWarning(40) == W::None && brightnessWakeWarning(125) == W::None);
+    expect("明るさの注意: 35%・15% は黄色", brightnessWakeWarning(35) == W::Slow && brightnessWakeWarning(15) == W::Slow);
+    expect("明るさの注意: 10% は赤", brightnessWakeWarning(10) == W::Dark);
+    expect("明るさの注意: 一覧は一番暗い段で決める（100 → 60 → 40 は出さない）",
+           brightnessWakeWarning(std::vector<double>({100, 60, 40})) == W::None);
+    expect("明るさの注意: 一覧に 25% があれば黄色", brightnessWakeWarning(std::vector<double>({100, 40, 25})) == W::Slow);
+    expect("明るさの注意: 10% と 25% があれば赤にまとめる",
+           brightnessWakeWarning(std::vector<double>({100, 25, 10})) == W::Dark);
+    expect("明るさの注意: 空の一覧は出さない", brightnessWakeWarning(std::vector<double>()) == W::None);
+    expect("明るさの注意: 起きたあと画面がつくまで（35% 1 秒・30% 2・25% 3・20% 4・15% 7・10% 110）",
+           brightnessWakeSeconds(35) == 1 && brightnessWakeSeconds(30) == 2 && brightnessWakeSeconds(25) == 3 &&
+               brightnessWakeSeconds(20) == 4 && brightnessWakeSeconds(15) == 7 && brightnessWakeSeconds(10) == 110);
 }
 
 /** 設定の読み込み・書き出し・version 1 からの移行。 */
@@ -1065,6 +1078,7 @@ void testPanel() {
                applyPanelAction({K::LevelAdd, 0, 0}, config) && config.brightnessLevels.size() == 4 &&
                    config.brightnessLevels[3] == 10);
         expect("パネル: 4 段より多くは足さない", !applyPanelAction({K::LevelAdd, 0, 0}, config));
+        expect("パネル: 4 段のときも 10% の段で赤", brightnessWakeWarning(config.brightnessLevels) == BrightnessWakeWarning::Dark);
         applyPanelAction({K::LevelRemove, 3, 0}, config);
         applyPanelAction({K::LevelRemove, 2, 0}, config);
         expect("パネル: 2 段より少なくは消さない",
@@ -1093,6 +1107,24 @@ void testPanel() {
                    !config.originalAuxOnHeadPointer && config.language == Language::En);
         expect("パネル: コントローラーが接続されていないときは aux を従来の動きに戻すをオフ（既定のまま）",
                !applyPanelAction({K::HeadPointerOff, 0, 0}, config) && !config.originalAuxOnHeadPointer);
+    }
+
+    {
+        // 明るさタブの注意書き: 明るさの割り当て（押し方・タップ）と、段のカードの札
+        Config config;
+        expect("パネル: 既定は明るさが 2 回押しに割り当てられている", brightnessAssigned(config));
+        config.press[1].type = ActionType::None;
+        expect("パネル: どこにも割り当てていなければ明るさは割り当てなし", !brightnessAssigned(config));
+        config.tap[1].type = ActionType::BrightnessCycle;
+        expect("パネル: タップに割り当てても明るさは割り当てあり", brightnessAssigned(config));
+        const UiText& ja = uiText(Language::Ja);
+        const UiText& en = uiText(Language::En);
+        expect("パネル: 40% の段に札は無い", brightnessWakeBadge(ja, 40).empty() && brightnessWakeBadge(en, 100).empty());
+        expect("パネル: 35% の段の札は「起きた後 約 1 秒」", brightnessWakeBadge(ja, 35) == "起きた後 約 1 秒");
+        expect("パネル: 15% の段の札は「起きた後 約 7 秒」・英語は ~7 s to wake",
+               brightnessWakeBadge(ja, 15) == "起きた後 約 7 秒" && brightnessWakeBadge(en, 15) == "~7 s to wake");
+        expect("パネル: 10% の段の札は「最大 約 2 分」・英語は up to ~2 min",
+               brightnessWakeBadge(ja, 10) == "最大 約 2 分" && brightnessWakeBadge(en, 10) == "up to ~2 min");
     }
 
     // 描いた位置での当たり判定

@@ -27,3 +27,40 @@ double brightnessGainToPercent(double gain);
  * @return 次に書く段の index
  */
 size_t nextBrightnessIndex(const std::vector<double>& levels, double currentGain);
+
+/**
+ * 明るさタブの注意書きの重さ。スタンバイから起きたあと、暗い段ほど画面がつくまでに時間がかかる
+ * （Frame のバックライトの部品の作りによるもので、壊れるわけではない。明るさを切り替えるとすぐつく）。
+ */
+enum class BrightnessWakeWarning {
+    None,  ///< 40% 以上（何も出さない）
+    Slow,  ///< 15〜35%（黄色。画面がつくまで数秒長くかかる）
+    Dark,  ///< 10%（赤。画面が 2 分ほど暗いままになることがある）
+};
+
+/** これより暗い段で、起きたあと画面がつくまでが長くなる（スライダーの %）。 */
+constexpr double kBrightnessWakeSlowPct = 40.0;
+/** これより暗い段で、起きたあと画面が 2 分ほど暗いままになることがある（スライダーの %）。 */
+constexpr double kBrightnessWakeDarkPct = 15.0;
+
+/**
+ * 1 つの段の注意の重さ。
+ * @param percent 段（スライダーの %）
+ * @return 40% 以上は None、15〜35% は Slow、15% より下は Dark
+ */
+BrightnessWakeWarning brightnessWakeWarning(double percent);
+
+/**
+ * 段の一覧の注意の重さ（一番暗い段で決める）。
+ * @param levels 段の一覧（スライダーの %）
+ * @return 一番暗い段の重さ（空なら None）
+ */
+BrightnessWakeWarning brightnessWakeWarning(const std::vector<double>& levels);
+
+/**
+ * スタンバイから起きたあと、画面がつくまでのおよその秒数（koma-cute さんが測った値。
+ * 35% 以上 約 1・30% 約 2・25% 約 3・20% 約 4・15% 約 7・10% 約 110 秒）。間の値は、暗い側の値にする。
+ * @param percent 段（スライダーの %）
+ * @return 秒
+ */
+int brightnessWakeSeconds(double percent);

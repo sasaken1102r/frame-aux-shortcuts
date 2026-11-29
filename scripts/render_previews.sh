@@ -32,6 +32,15 @@ for lang in ja en; do
         "$panel" --config "$out/press.json" --dump-png "$out/panel-$lang-press-long$1-gap$2.png" --tab press >/dev/null
     done
     rm -f "$out/press.json"
+    # 明るさ: 注意書き（一番暗い段が 40% 以上で出さない・25% の段があって黄色・10% の段があって、明るさが
+    # どの押し方にも割り当てられていなくて赤）
+    for pair in "min40|[100, 60, 40]|" "min25|[100, 40, 25]|" \
+        'min10-unassigned|[100, 40, 10]|, "actions": { "press_2": { "type": "none" } }'; do
+        IFS='|' read -r name levels extra <<< "$pair"
+        printf '{ "brightness_levels": %s, "language": "%s"%s }\n' "$levels" "$lang" "$extra" > "$out/bright.json"
+        "$panel" --config "$out/bright.json" --dump-png "$out/panel-$lang-brightness-$name.png" --tab brightness >/dev/null
+    done
+    rm -f "$out/bright.json"
     # 割り当て: 下の列のコマンドの側（3 個で 1 ページ・10 個で 2 ページ）とアクションの側
     shot "panel-$lang-assign-cmd3" --language "$lang" --tab assign --preview-commands 3 --preview-assign-command 3 --slot 4
     shot "panel-$lang-assign-cmd10-page1" --language "$lang" --tab assign --preview-commands 10 --preview-assign-command 2 --slot 4 --preview-picker commands:0

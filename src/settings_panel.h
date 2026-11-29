@@ -167,6 +167,21 @@ struct PanelView {
 bool applyPanelAction(const PanelAction& action, Config& config);
 
 /**
+ * 明るさ（brightness_cycle）が、どれかの押し方かタップに割り当てられているか（明るさタブの見出しと注意書きで使う）。
+ * @param config 設定
+ * @return 割り当てられていれば true
+ */
+bool brightnessAssigned(const Config& config);
+
+/**
+ * 明るさの段のカードの札（スタンバイから起きたあと、画面がつくまでの目安）。
+ * @param t 文言
+ * @param percent 段（スライダーの %）
+ * @return 「起きた後 約 3 秒」「最大 約 2 分」など（40% 以上は空）
+ */
+std::string brightnessWakeBadge(const UiText& t, double percent);
+
+/**
  * 設定パネルの画像を描き、レーザーポインターの位置からボタンを判定する係。
  */
 class SettingsPanel {

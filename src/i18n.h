@@ -121,6 +121,13 @@ struct UiText {
     const char* brightAdd;
     const char* brightLoop;
     const char* brightNote;
+    const char* brightWarnSlowTitle;  ///< 40% より下の段があります（15〜35% の段があるときの注意書きの見出し）
+    const char* brightWarnSlowBody;
+    const char* brightWarnDarkTitle;  ///< 10% の段があります
+    const char* brightWarnDarkBody;
+    const char* brightWarnUnassigned; ///< 10% の段があって、明るさがどこにも割り当てられていないときの 1 行
+    const char* brightWakeFormat;     ///< 起きた後 約 %s 秒（40% より下の段のカードの札）
+    const char* brightWakeMax;        ///< 最大 約 2 分（10% の段のカードの札）
     // ---- 押し方タブ ----
     const char* pressHeading;
     const char* longTitle;
