@@ -305,6 +305,15 @@ void drawIcon(cairo_t* cr, Icon icon, double cx, double cy, double size, Color c
             cairo_line_to(cr, 8, 16.5);
             eyePath(cr, 12, 12, 9, 1.3);
             break;
+        case Icon::Warning:
+            // Lucide の triangle-alert に近い形: 角を丸めた三角と、縦の棒と点（長さ 0.01 の線を丸い端で点にする）
+            cairo_move_to(cr, 12, 3.5);
+            cairo_line_to(cr, 21.5, 20);
+            cairo_line_to(cr, 2.5, 20);
+            cairo_close_path(cr);
+            line(cr, 12, 9.5, 12, 13.5);
+            line(cr, 12, 16.5, 12.01, 16.5);
+            break;
     }
     cairo_stroke(cr);
     cairo_restore(cr);

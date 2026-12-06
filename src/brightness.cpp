@@ -1,6 +1,7 @@
 // 明るさの切り替えの計算の実装。
 #include "brightness.h"
 
+#include <algorithm>
 #include <cmath>
 
 double brightnessPercentToGain(double percent) {
@@ -25,4 +26,26 @@ size_t nextBrightnessIndex(const std::vector<double>& levels, double currentGain
         }
     }
     return (nearest + 1) % levels.size();
+}
+
+BrightnessWakeWarning brightnessWakeWarning(double percent) {
+    if (percent >= kBrightnessWakeSlowPct) return BrightnessWakeWarning::None;
+    return percent >= kBrightnessWakeDarkPct ? BrightnessWakeWarning::Slow : BrightnessWakeWarning::Dark;
+}
+
+BrightnessWakeWarning brightnessWakeWarning(const std::vector<double>& levels) {
+    if (levels.empty()) return BrightnessWakeWarning::None;
+    return brightnessWakeWarning(*std::min_element(levels.begin(), levels.end()));
+}
+
+int brightnessWakeSeconds(double percent) {
+    // { この % 以上なら, 秒 }（明るい順）
+    static const struct {
+        double percent;
+        int seconds;
+    } kTable[] = {{35, 1}, {30, 2}, {25, 3}, {20, 4}, {15, 7}};
+    for (const auto& row : kTable) {
+        if (percent >= row.percent) return row.seconds;
+    }
+    return 110;
 }

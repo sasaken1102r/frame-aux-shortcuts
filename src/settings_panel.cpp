@@ -411,7 +411,7 @@ std::string stateText(const UiText& t, const Action& action, const Config& confi
 }
 
 /**
- * 明るさの段を 1 つ動かす（40〜125 の 5 刻み）。
+ * 明るさの段を 1 つ動かす（10〜125 の 5 刻み）。
  * @param value 今の値
  * @param delta 動かす量
  * @return 新しい値
@@ -502,6 +502,23 @@ bool parsePanelTab(const std::string& name, PanelTab& tab) {
         }
     }
     return false;
+}
+
+bool brightnessAssigned(const Config& config) {
+    for (int slot = 0; slot < kSlotCount; ++slot) {
+        if (config.slot(slot).type == ActionType::BrightnessCycle) return true;
+    }
+    return false;
+}
+
+std::string brightnessWakeBadge(const UiText& t, double percent) {
+    switch (brightnessWakeWarning(percent)) {
+        case BrightnessWakeWarning::None: return std::string();
+        case BrightnessWakeWarning::Slow:
+            return formatText(t.brightWakeFormat, std::to_string(brightnessWakeSeconds(percent)));
+        case BrightnessWakeWarning::Dark: return t.brightWakeMax;
+    }
+    return std::string();
 }
 
 bool applyPanelAction(const PanelAction& action, Config& config) {
@@ -2180,7 +2197,8 @@ void SettingsPanel::drawBrightnessTab(const Pen& pen, const UiText& t, const Con
         if (config.slot(slot).type != ActionType::BrightnessCycle) continue;
         where += (where.empty() ? "" : t.listSep) + slotLabel(lang, slot);
     }
-    where = where.empty() ? std::string(t.brightNowhere) : formatText(t.brightWhereFormat, where);
+    const bool assigned = brightnessAssigned(config);
+    where = assigned ? formatText(t.brightWhereFormat, where) : std::string(t.brightNowhere);
     pen.text(innerX + headW + 12, headBase, where, 15, kTextMuted);
 
     // いまの明るさに合う段（±2.5% 以内で一番近いもの）
@@ -2206,20 +2224,44 @@ void SettingsPanel::drawBrightnessTab(const Pen& pen, const UiText& t, const Con
     for (size_t i = 0; i < levels.size(); ++i) {
         const int idx = static_cast<int>(i);
         const bool now = idx == nowIndex;
+        // 40% より下の段は、起きたあと画面がつくまでの目安の札（15〜35% は黄色、10% は赤）とカードの枠の色
+        const BrightnessWakeWarning wake = brightnessWakeWarning(levels[i]);
+        const bool dark = wake == BrightnessWakeWarning::Dark;
+        const Color wakeFg = dark ? kDanger : kWarn;
+        const Color wakeBg = dark ? kDangerTint : kWarnTint;
+        const Color cardBorder = now ? kAccent
+                                 : wake == BrightnessWakeWarning::None ? kBorderDisabled
+                                 : dark ? kDangerSoftBorder
+                                        : kWarnBorder;
         fillRounded(pen, x, rowY, cardW, cardH, 20, kControl);
-        strokeRounded(pen, x, rowY, cardW, cardH, 20, now ? kAccent : kBorderDisabled, 2);
+        strokeRounded(pen, x, rowY, cardW, cardH, 20, cardBorder, 2);
         const double ix = x + 2 + 14;
         double y = rowY + 2 + 14;
-        pen.text(ix, centerBaseline(y, 26, 15), formatText(t.brightStepFormat, std::to_string(idx + 1)), 15, kTextMuted,
-                 true);
+        const double labelW = pen.text(ix, centerBaseline(y, 26, 15), formatText(t.brightStepFormat, std::to_string(idx + 1)),
+                                       15, kTextMuted, true);
         if (now) {
             const double bw = pen.measure(t.brightNow, 13, true) + 20;
             fillRounded(pen, ix + inner - bw, y, bw, 26, 13, kAccent);
             pen.text(ix + inner - bw + 10, centerBaseline(y, 26, 13), t.brightNow, 13, kOnAccent, true);
         }
+        const std::string wakeBadge = brightnessWakeBadge(t, levels[i]);
+        if (!wakeBadge.empty() && !now) {
+            // 見出しの右に寄せる（入らなければ字を小さくする）
+            const double size = fitSize(pen, wakeBadge, 12, 10, inner - labelW - 6 - 14, true);
+            const double bw = pen.measure(wakeBadge, size, true) + 14;
+            fillRounded(pen, ix + inner - bw, y + 2, bw, 22, 11, wakeBg);
+            pen.text(ix + inner - bw + 7, centerBaseline(y + 2, 22, size), wakeBadge, size, wakeFg, true);
+        }
         y += 26 + 10;
         const int gray = static_cast<int>(std::lround(40 + (levels[i] / 125.0) * 200));
         fillRounded(pen, ix, y, inner, 56, 12, {gray / 255.0, gray / 255.0, std::min(255, gray + 6) / 255.0});
+        if (!wakeBadge.empty() && now) {
+            // 見出しの右に「いま」があるときは、札を明るさの見本の上の真ん中に置く
+            const double size = fitSize(pen, wakeBadge, 12, 10, inner - 16 - 14, true);
+            const double bw = pen.measure(wakeBadge, size, true) + 14;
+            fillRounded(pen, ix + (inner - bw) / 2, y + 17, bw, 22, 11, wakeBg);
+            pen.text(ix + (inner - bw) / 2 + 7, centerBaseline(y + 17, 22, size), wakeBadge, size, wakeFg, true);
+        }
         y += 56 + 10;
         textCentered(pen, ix + inner / 2, lineBaseline(y, 34), percentText(levels[i]), 34, kText, true);
         y += 34 * 1.45 + 10;
@@ -2271,6 +2313,39 @@ void SettingsPanel::drawBrightnessTab(const Pen& pen, const UiText& t, const Con
         drawIcon(cr, Icon::Loop, x + lw / 2, top + 17, 34, kTextMuted);
         const double loopSize = fitSize(pen, t.brightLoop, 15, 11, lw, false);
         textCentered(pen, x + lw / 2, lineBaseline(top + 34 + 6, 15), t.brightLoop, loopSize, kTextMuted, false);
+    }
+    // 一番暗い段の注意書き（段のカードの並びと下の説明の間。10% の段があれば赤にまとめる）
+    const BrightnessWakeWarning warning = brightnessWakeWarning(levels);
+    if (warning != BrightnessWakeWarning::None) {
+        const bool dark = warning == BrightnessWakeWarning::Dark;
+        const Color fg = dark ? kDanger : kWarn;
+        const double boxX = innerX;
+        const double boxY = rowY + cardH + 18;
+        const double boxW = kContentW - 52;
+        const double iconSize = 24;
+        const double textX = boxX + 18 + iconSize + 14;
+        const double textW = boxX + boxW - 18 - textX;
+        const std::vector<std::string> bodyLines =
+            wrapText(pen, dark ? t.brightWarnDarkBody : t.brightWarnSlowBody, 14, textW, 2);
+        const std::vector<std::string> extraLines =
+            dark && !assigned ? wrapText(pen, t.brightWarnUnassigned, 14, textW, 2) : std::vector<std::string>();
+        const double boxH = 14 + 16 * 1.45 + 4 + bodyLines.size() * 14 * 1.45 +
+                            (extraLines.empty() ? 0.0 : 2 + extraLines.size() * 14 * 1.45) + 14;
+        fillRounded(pen, boxX, boxY, boxW, boxH, 16, dark ? kDangerTint : kWarnTint);
+        strokeRounded(pen, boxX, boxY, boxW, boxH, 16, dark ? kDangerSoftBorder : kWarnBorder, 2);
+        double top = boxY + 14;
+        drawIcon(cr, Icon::Warning, boxX + 18 + iconSize / 2, top + 16 * 1.45 / 2, iconSize, fg);
+        pen.text(textX, lineBaseline(top, 16), dark ? t.brightWarnDarkTitle : t.brightWarnSlowTitle, 16, fg, true);
+        top += 16 * 1.45 + 4;
+        for (const std::string& line : bodyLines) {
+            pen.text(textX, lineBaseline(top, 14), line, 14, kText);
+            top += 14 * 1.45;
+        }
+        if (!extraLines.empty()) top += 2;
+        for (const std::string& line : extraLines) {
+            pen.text(textX, lineBaseline(top, 14), line, 14, kTextMuted);
+            top += 14 * 1.45;
+        }
     }
     const double noteSize = fitSize(pen, t.brightNote, 14, 11, kContentW - 52, false);
     pen.text(innerX, lineBaseline(kContentBottom - 24 - 20, 14), t.brightNote, noteSize, kTextMuted);
