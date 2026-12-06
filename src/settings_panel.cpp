@@ -357,11 +357,12 @@ void drawNavButton(const Pen& pen, double x, double y, double w, double h, doubl
  * カードの 2 行目（今の状態）。
  * @param t 言語の表
  * @param action 割り当て
+ * @param slot 押し方の番号（長押しの aux の元の動きは「押したまま」の説明にする）
  * @param config 設定
  * @param view 状態
  * @return 文言
  */
-std::string stateText(const UiText& t, const Action& action, const Config& config, const PanelView& view) {
+std::string stateText(const UiText& t, const Action& action, int slot, const Config& config, const PanelView& view) {
     const Status& s = view.status;
     const bool known = view.haveStatus;
     switch (action.type) {
@@ -383,7 +384,7 @@ std::string stateText(const UiText& t, const Action& action, const Config& confi
             return s.perfVisible ? t.stPerfShown : t.stPerfHidden;
         case ActionType::DashboardOpen: return t.stDash;
         case ActionType::Recenter: return t.stRecenter;
-        case ActionType::OriginalAux: return t.stOriginal;
+        case ActionType::OriginalAux: return slot == kLongPressSlot ? t.stOriginalHold : t.stOriginal;
         case ActionType::MediaPlayPause:
         case ActionType::MediaNext:
         case ActionType::MediaPrevious: return t.stMedia;
@@ -1151,10 +1152,12 @@ void SettingsPanel::drawHeader(const Pen& pen, const UiText& t, const Config& /*
     // 題名
     const double titleW = pen.text(kPad, centerBaseline(kHeaderY, kHeaderH, 30), t.title, 30, kText, true);
     // 状態のピル（色だけで伝えない: ● と文字）
-    // 従来の aux（コントローラーが無いので返している）は、待機中と同じ灰色で、文字だけ分ける
-    const bool idle = view.daemon == PanelView::Daemon::Standby || view.daemon == PanelView::Daemon::HandedBack;
+    // 従来の aux（コントローラーが無いので返している）と一時停止中（10 回押しで止めている）は、待機中と同じ灰色で、文字だけ分ける
+    const bool idle = view.daemon == PanelView::Daemon::Standby || view.daemon == PanelView::Daemon::HandedBack ||
+                      view.daemon == PanelView::Daemon::Paused;
     const char* label = view.daemon == PanelView::Daemon::Running      ? t.statusRunning
                         : view.daemon == PanelView::Daemon::HandedBack ? t.statusHandedBack
+                        : view.daemon == PanelView::Daemon::Paused     ? t.statusPaused
                         : idle                                         ? t.statusStandby
                                                                        : t.statusStopped;
     const Color fill = view.daemon == PanelView::Daemon::Running ? kSuccessTint : idle ? kStoppedTint : kDangerTint;
@@ -1287,7 +1290,7 @@ void SettingsPanel::drawAssignTab(const Pen& pen, const UiText& t, const Config&
         const double nameSize = fitSize(pen, name, 23, 18, textW, true);
         name = ellipsize(pen, name, nameSize, true, textW);
         pen.text(textX, lineBaseline(blockTop, 23) + (23 - nameSize) * 0.3, name, nameSize, kText, true);
-        const std::string sub = ellipsize(pen, stateText(t, action, config, view), 14, !usable, textW);
+        const std::string sub = ellipsize(pen, stateText(t, action, slot, config, view), 14, !usable, textW);
         pen.text(textX, lineBaseline(blockTop + 23 * 1.45 + 2, 14), sub, 14, usable ? kTextMuted : kDanger, !usable);
     }
     // 最後の 1 枠: タップの説明（押せない。点線の枠）
@@ -2354,7 +2357,7 @@ void SettingsPanel::drawBrightnessTab(const Pen& pen, const UiText& t, const Con
 void SettingsPanel::drawPressTab(const Pen& pen, const UiText& t, const Config& config, const PanelView& /*view*/) {
     using K = PanelAction::Kind;
     cairo_t* cr = pen.cr;
-    // 区画の余白 20 / 26・間 12。見出しの下に「長押し」「回数の区切り」のカードを縦に 2 つ、最後に 1 行の補足
+    // 区画の余白 20 / 26・間 12。見出しの下に「長押し」「回数の区切り」のカードを縦に 2 つ、最後に 2 行の補足（6 回以上・10 回押し）
     fillRounded(pen, kPad, kContentY, kContentW, kContentBottom - kContentY, 20, kCard);
     const double innerX = kPad + 26;
     const double innerW = kContentW - 52;
@@ -2476,6 +2479,9 @@ void SettingsPanel::drawPressTab(const Pen& pen, const UiText& t, const Config& 
         y += cardH + 12;
     }
     pen.text(innerX, lineBaseline(y, 14), t.pressNote, 14, kTextMuted);
+    // 10 回押しで止める・戻す（止めている間は aux が元の動きなので、押し方の決まり方といっしょにここで伝える）
+    y += 14 * 1.45 + 4;
+    pen.text(innerX, lineBaseline(y, 14), t.pressPauseNote, fitSize(pen, t.pressPauseNote, 14, 11, innerW, false), kTextMuted);
 }
 
 void SettingsPanel::drawDisplayTab(const Pen& pen, const UiText& t, const Config& config) {
@@ -3085,10 +3091,15 @@ void SettingsPanel::render(const Config& config, const PanelView& view) {
         case PanelTab::Display: drawDisplayTab(pen, t, config); break;
         case PanelTab::App: drawAppTab(pen, t, config, view); break;
     }
-    // いちばん下の 1 行
-    const std::string footer = std::string(t.footerSaved) + (config.runInBackground ? t.footerBgOn : t.footerBgOff);
-    pen.text(kPad, lineBaseline(kH - kPad - kFooterLineH, 14), footer, fitSize(pen, footer, 14, 11, kContentW, false),
-             kTextMuted);
+    // いちばん下の 1 行。割り当てタブでは、困ったときの止め方（10 回押し）を太字で見せる（押し方タブまで見に来ない人のため）
+    const double footerBaseline = lineBaseline(kH - kPad - kFooterLineH, 14);
+    if (tab_ == PanelTab::Assign) {
+        const std::string hint = t.footerPauseHint;
+        pen.text(kPad, footerBaseline, hint, fitSize(pen, hint, 14, 11, kContentW, true), kText, true);
+    } else {
+        const std::string footer = std::string(t.footerSaved) + (config.runInBackground ? t.footerBgOn : t.footerBgOff);
+        pen.text(kPad, footerBaseline, footer, fitSize(pen, footer, 14, 11, kContentW, false), kTextMuted);
+    }
     cairo_surface_flush(surface_);
 }
 

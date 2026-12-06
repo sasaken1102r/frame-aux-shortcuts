@@ -34,6 +34,11 @@ volatile std::sig_atomic_t gGuardFd = -1;
 volatile std::sig_atomic_t gOwnerPid = 0;
 /** pressOriginal() で置き直せず、353 のまま残ったかもしれない（takeRemapLost() で一度だけ返す）。メインスレッドだけで使う。 */
 bool gRemapLost = false;
+/**
+ * aux の元の動きの長押しで、KEY_SELECT を押したままにしている（beginHold() から endHold()・restore() まで）。
+ * 致命的なシグナルのハンドラーでも離すので sig_atomic_t。
+ */
+volatile std::sig_atomic_t gHolding = 0;
 
 /**
  * index を指定して対応表の 1 項目を読む。
@@ -49,14 +54,21 @@ bool getEntry(int fd, unsigned index, input_keymap_entry& entry) {
     return ::ioctl(fd, EVIOCGKEYCODE_V2, &entry) == 0;
 }
 
+bool writeKey(int fd, unsigned code, int value);
+void releaseHeldKey(int fd);
+
 /**
  * 致命的なシグナルのハンドラー。対応表を戻してから、既定の動き（SA_RESETHAND で戻っている）で同じシグナルを受け直す。
- * ここでは ioctl・getpid・raise だけを使う。
+ * aux の元の動きの長押しで KEY_SELECT を押したままにしていれば、先に離す。
+ * ここでは ioctl・write・getpid・raise だけを使う。
  * @param signal 受けたシグナル
  */
 void onFatalSignal(int signal) {
     const int savedErrno = errno;
-    if (gGuardFd >= 0 && ::getpid() == gOwnerPid) swapKeycode(gGuardFd, kAuxStandInCode, kAuxOriginalCode);
+    if (gGuardFd >= 0 && ::getpid() == gOwnerPid) {
+        if (gHolding) releaseHeldKey(gGuardFd);
+        swapKeycode(gGuardFd, kAuxStandInCode, kAuxOriginalCode);
+    }
     // SA_NODEFER なので、ここで送り直したシグナルはすぐ既定の動き（コアダンプ・終了）になる
     ::raise(signal);
     errno = savedErrno;
@@ -103,6 +115,33 @@ bool writeOriginalPress(int fd, std::string& error) {
     error = std::string("離すのを書けません: ") + std::strerror(errno);
     writeKey(fd, kAuxOriginalCode, 0);
     return false;
+}
+
+/**
+ * 押したままにしていた KEY_SELECT を離す（押したままの印も消す）。離しを書けなければもう 1 回書き、それでも書けなければ
+ * 353 → 656 に一度置き換える（353 が対応表から消えるとき、押されていた 353 の離しはカーネルが出す）。
+ * 置き換えたままにはしない（呼び出し側が、このあと置き換えるか戻すかを決める）ので、最後は 353 に戻す。
+ * 致命的なシグナルのハンドラーからも呼ぶので、ここでは write と ioctl だけを使う（メモリを確保しない・待たない）。
+ * @param fd 開いたデバイス（書ける）
+ */
+void releaseHeldKey(int fd) {
+    gHolding = 0;
+    if (writeKey(fd, kAuxOriginalCode, 0) || writeKey(fd, kAuxOriginalCode, 0)) return;
+    if (swapKeycode(fd, kAuxOriginalCode, kAuxStandInCode) >= 0) swapKeycode(fd, kAuxStandInCode, kAuxOriginalCode);
+}
+
+/**
+ * キーが押されているか（カーネルの押されたままの印。EVIOCGKEY）。
+ * @param fd 開いたデバイス
+ * @param code キーコード
+ * @param pressed 押されていれば true
+ * @return 読めたら true
+ */
+bool keyPressed(int fd, unsigned code, bool& pressed) {
+    unsigned char bits[KEY_MAX / 8 + 1] {};
+    if (::ioctl(fd, EVIOCGKEY(sizeof(bits)), bits) < 0) return false;
+    pressed = (bits[code / 8] & (1u << (code % 8))) != 0;
+    return true;
 }
 
 /**
@@ -176,6 +215,13 @@ int swapKeycode(int fd, unsigned from, unsigned to) {
         ++count;
     }
     return readAny ? count : -1;
+}
+
+int releaseStuckOriginal(int fd) {
+    bool pressed = false;
+    if (!keyPressed(fd, kAuxOriginalCode, pressed)) return -1;
+    if (!pressed) return 0;
+    return writeKey(fd, kAuxOriginalCode, 0) ? 1 : -1;
 }
 
 namespace keymap_guard {
@@ -273,7 +319,95 @@ int restore() {
     const int fd = gGuardFd;
     if (fd < 0) return 0;
     if (::getpid() != gOwnerPid) return 0;
+    // 長押しで押したままにしていれば、先に離す（対応表はそのとき 353 なので、下の置き換えでは何も変わらない）
+    if (gHolding) releaseHeldKey(fd);
     return swapKeycode(fd, kAuxStandInCode, kAuxOriginalCode);
+}
+
+bool beginHold(bool& notPressed, std::string& message) {
+    notPressed = false;
+    const int fd = gGuardFd;
+    if (fd < 0 || ::getpid() != gOwnerPid) {
+        message = "gpio-keys を開いていません";
+        return false;
+    }
+    if (gHolding) {
+        message = "もう押したままにしています";
+        return false;
+    }
+    const auto keymap = readKeymap(fd);
+    const bool remapped = std::any_of(keymap.begin(), keymap.end(),
+                                      [](const auto& item) { return item.second == kAuxStandInCode; });
+    if (!remapped) {
+        message = "aux を置き換えていないので、押したままにしません: " + formatKeymap(keymap);
+        return false;
+    }
+    // 本物の aux がまだ押されているか（長押しが確定したあと、離しを読む前に離されていることがある）
+    bool pressed = false;
+    if (!keyPressed(fd, kAuxStandInCode, pressed)) {
+        message = std::string("押されているかを読めません: ") + std::strerror(errno);
+        return false;
+    }
+    if (!pressed) {
+        notPressed = true;
+        message = "aux はもう離されていました";
+        return false;
+    }
+    // 656 → 353。押されていた 656 の離しはカーネルが出す。ここから下で離されると、その離し（353）はカーネルで捨てられる
+    // （353 がまだ押されていないので）。そのときは押したままが残るが、もう一度 aux を押して離すか、上限の時間でやめる
+    if (swapKeycode(fd, kAuxStandInCode, kAuxOriginalCode) < 0) {
+        message = "対応表を一時的に戻せません: " + std::string(std::strerror(errno));
+        if (!remapAgain(fd)) gRemapLost = true;  // 途中まで戻っていても、置き換えに揃える
+        return false;
+    }
+    gHolding = 1;  // 書いている途中で落ちても、離すように先に印をつける
+    if (!writeKey(fd, kAuxOriginalCode, 1) && !writeKey(fd, kAuxOriginalCode, 1)) {
+        const int err = errno;
+        releaseHeldKey(fd);  // 書けていなくても、離すのは害がない
+        if (!remapAgain(fd)) gRemapLost = true;
+        message = std::string("押すのを書けません: ") + std::strerror(err);
+        return false;
+    }
+    message = "353 に戻して KEY_SELECT を押したままにしました（離すまで）";
+    return true;
+}
+
+bool endHold(bool released, std::string& message) {
+    if (!gHolding) {
+        message = "押したままにしていません";
+        return true;
+    }
+    const int fd = gGuardFd;
+    gHolding = 0;
+    bool wrote = true;
+    // 本物の aux を離したときは、離しはカーネルが SteamVR に届け済み。そうでなければ離すのを書く
+    // （書けなければ少し待ってもう 1 回。それでも書けなくても、下の置き直しでカーネルが離す）
+    if (!released) {
+        wrote = writeKey(fd, kAuxOriginalCode, 0);
+        if (!wrote) {
+            ::usleep(10 * 1000);
+            wrote = writeKey(fd, kAuxOriginalCode, 0);
+        }
+    }
+    const int writeErr = errno;
+    const bool back = remapAgain(fd);
+    if (!back) {
+        const int err = errno;  // readKeymap の ioctl で上書きされる前に取る
+        gRemapLost = true;
+        message = "置き直せません（aux が SteamVR に届くままです）: " + std::string(std::strerror(err)) + " " +
+                  formatKeymap(readKeymap(fd));
+        return false;
+    }
+    if (!wrote) {
+        message = "離すのを書けません: " + std::string(std::strerror(writeErr)) + "（656 に置き直したので、カーネルが離しました）";
+        return false;
+    }
+    message = released ? "aux を離したので 656 に置き直しました" : "KEY_SELECT を離して、656 に置き直しました";
+    return true;
+}
+
+bool holding() {
+    return gHolding != 0;
 }
 
 bool pressOriginal(std::string& message) {
@@ -299,7 +433,10 @@ bool pressOriginal(std::string& message) {
                                          [](const auto& item) { return item.second == kAuxOriginalCode; });
     bool ok = false;
     std::string error;
-    if (!remapped) {
+    if (owner && gHolding) {
+        // 押したままの間は対応表が 353 なので、ここで押して離すを書くと、押したままが切れてしまう
+        message = "長押しで aux を押したままにしている間なので書きません";
+    } else if (!remapped) {
         if (!hasOriginal) {
             message = "対応表に aux（" + std::to_string(kAuxOriginalCode) + "）がありません: " + formatKeymap(keymap);
         } else {

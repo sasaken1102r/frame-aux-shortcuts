@@ -43,6 +43,15 @@ bool makeHudToast(const PressRecord& press, Language language, HudToast& toast);
 HudToast makeHandBackToast(bool handedBack, Language language);
 
 /**
+ * 10 回押しで aux のショートカットを止めた・戻したときのお知らせ。
+ * @param paused 止めたなら true、戻したなら false
+ * @param handedBack 戻したが、コントローラーが無いので aux はまだ SteamVR に返している（original_aux_on_head_pointer）なら true
+ * @param language 言語
+ * @return お知らせ
+ */
+HudToast makePauseToast(bool paused, bool handedBack, Language language);
+
+/**
  * 失敗の理由のコードを文言にする。
  * @param language 言語
  * @param reason "no_steamvr" / "room_view_api" / "app_missing" / "app_stopped" / "no_command" / "no_pc" / "no_player" /

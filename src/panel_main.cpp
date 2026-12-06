@@ -74,7 +74,7 @@ struct Options {
     int slot = 0;                ///< PNG の書き出しで選んでおくカード
     std::string previewUpdate = "uptodate";  ///< 更新の帯の状態
     std::string previewPerf = "running";     ///< frame-perf-overlay の状態（running / stopped / missing）
-    std::string previewDaemon = "running";   ///< 本体の状態（running / standby / stopped）
+    std::string previewDaemon = "running";   ///< 本体の状態（running / standby / handedback / paused / stopped）
     std::string previewAutostart = "enabled";  ///< 自動起動の状態（enabled / disabled / notinstalled / busy / failed）
     bool previewMuted = true;    ///< マイクがミュート中として描く
     bool previewQuit = false;    ///< 「もう一度押すと終了」の状態で描く
@@ -170,7 +170,7 @@ void printUsage() {
         "      --preview-update S     更新の帯（uptodate / checking / available / manual / confirm / installing /\n"
         "                             installed / checkfailed / installfailed / unknown）\n"
         "      --preview-perf S       frame-perf-overlay（running / stopped / missing）\n"
-        "      --preview-daemon S     本体（running / standby / handedback / stopped）\n"
+        "      --preview-daemon S     本体（running / standby / handedback / paused / stopped）\n"
         "      --preview-autostart S  自動起動（enabled / disabled / notinstalled / busy / failed）\n"
         "      --preview-unmuted      マイクがミュートでないとして描く（既定はミュート中）\n"
         "      --preview-taps         タップに見本の割り当て（2 回 = パススルー・3 回 = スクリーンショット）を入れ、\n"
@@ -429,11 +429,13 @@ int runDumpPng(const Options& options) {
     view.daemon = options.previewDaemon == "stopped"   ? PanelView::Daemon::Stopped
                   : options.previewDaemon == "standby" ? PanelView::Daemon::Standby
                   : options.previewDaemon == "handedback" ? PanelView::Daemon::HandedBack
+                  : options.previewDaemon == "paused"     ? PanelView::Daemon::Paused
                                                        : PanelView::Daemon::Running;
     view.haveStatus = view.daemon != PanelView::Daemon::Stopped;
     Status& s = view.status;
     s.active = view.daemon == PanelView::Daemon::Running;
     s.handedBack = view.daemon == PanelView::Daemon::HandedBack;
+    s.paused = view.daemon == PanelView::Daemon::Paused;
     s.micMuted = options.previewMuted ? 1 : 0;
     s.brightnessPercent = 60;
     s.roomView = 0;
@@ -730,6 +732,7 @@ bool readDaemonState(PanelView& view, std::string& lastText) {
                       status.pid == static_cast<int>(pid);
     const PanelView::Daemon daemon = pid <= 0                      ? PanelView::Daemon::Stopped
                                      : read && status.active       ? PanelView::Daemon::Running
+                                     : read && status.paused       ? PanelView::Daemon::Paused
                                      : read && status.handedBack   ? PanelView::Daemon::HandedBack
                                      : read                        ? PanelView::Daemon::Standby
                                                                    : PanelView::Daemon::Running;

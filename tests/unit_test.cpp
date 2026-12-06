@@ -2,7 +2,9 @@
 // 押し方の判定・明るさの計算・設定の読み書きと version 1 からの移行・状態ファイル・外部の出力の読み取り・
 // WebSocket のフレーム・スクリーンショットの保存先・文言・視界のお知らせ・設定パネルの操作と当たり判定・
 // カーソルの判定（aux を SteamVR に返すか）・ヘッドセットのタップの判定・音楽の操作のアプリの選び方・
-// 視点のリセットの判断・目のアクション（frameeyeosc-panel の終了コードの読み方とフィットの切り替え）を確かめる。
+// 視点のリセットの判断・目のアクション（frameeyeosc-panel の終了コードの読み方とフィットの切り替え）・
+// aux の元の動きの長押し（押したままにし始める・やめるの決め方）・10 回押しでショートカットを止める・戻すを確かめる。
+#include "aux_hold.h"
 #include "brightness.h"
 #include "config.h"
 #include "draw.h"
@@ -11,6 +13,7 @@
 #include "hud_message.h"
 #include "i18n.h"
 #include "keyboard_text.h"
+#include "keymap.h"
 #include "media.h"
 #include "osc.h"
 #include "panel_state.h"
@@ -63,7 +66,9 @@ void expect(const std::string& what, bool ok) {
  */
 bool is(const PressResult& result, PressResult::Kind kind, int count = 0) {
     if (result.kind != kind) return false;
-    return kind == PressResult::Kind::Count || kind == PressResult::Kind::TooMany ? result.count == count : true;
+    return kind == PressResult::Kind::Count || kind == PressResult::Kind::TooMany || kind == PressResult::Kind::Toggle
+               ? result.count == count
+               : true;
 }
 
 /**
@@ -182,6 +187,69 @@ void testPressDetector() {
         expect("時間を変えた判定: 900 ms 押しでも長押しにならない（1000 ms）", d.nextDeadlineMs() == t + 200);
         expect("時間を変えた判定: 区切り 200 ms で 1 回", is(d.onTick(t + 200), PressResult::Kind::Count, 1));
     }
+    // 10 回押し（止める・戻す）。ちょうど 10 回だけ。途中で 5 回押しなどが確定しない
+    for (const int n : {9, 10, 11, 15}) {
+        PressDetector::Params params;
+        params.toggleCount = kPauseToggleCount;
+        PressDetector d(params);
+        int64_t t = 0;
+        bool early = false;
+        for (int i = 0; i < n; ++i) {
+            if (tap(d, t).decided()) early = true;
+            if (d.onTick(t + 199).decided()) early = true;  // 次を押す直前まで待っても、途中の回数は確定しない
+            t += 200;
+        }
+        const std::string name = std::to_string(n) + " 回押し";
+        expect(name + ": 押している途中では何も確定しない（5 回押しも出ない）", !early);
+        const PressResult result = d.onTick(t - 200 + 350);
+        if (n == kPauseToggleCount) {
+            expect(name + ": 止める・戻す（Toggle）として確定", is(result, PressResult::Kind::Toggle, n));
+        } else {
+            expect(name + ": 何もしない（TooMany）として確定", is(result, PressResult::Kind::TooMany, n));
+        }
+        expect(name + ": 確定は 1 回だけ", !d.onTick(t + 5000).decided() && d.nextDeadlineMs() == -1);
+    }
+    {
+        PressDetector d;
+        int64_t t = 0;
+        for (int i = 0; i < 10; ++i) {
+            tap(d, t);
+            t += 200;
+        }
+        expect("10 回押し: 既定の判定（toggleCount 10）でも Toggle", is(d.onTick(t + 1000), PressResult::Kind::Toggle, 10));
+    }
+    {
+        PressDetector::Params params;
+        params.toggleCount = 0;
+        PressDetector d(params);
+        int64_t t = 0;
+        for (int i = 0; i < 10; ++i) {
+            tap(d, t);
+            t += 200;
+        }
+        expect("10 回押し: toggleCount 0 なら使わない（TooMany）", is(d.onTick(t + 1000), PressResult::Kind::TooMany, 10));
+    }
+    {
+        PressDetector d;
+        int64_t t = 0;
+        for (int i = 0; i < 9; ++i) {
+            tap(d, t);
+            t += 200;
+        }
+        d.onKey(true, t);  // 10 回目を長押し
+        expect("10 回目を長押し: 長押しとして確定（回数は捨てる）", is(d.onTick(t + 600), PressResult::Kind::LongPress));
+        d.onKey(false, t + 700);
+        expect("10 回目を長押し: その後に回数は出ない", !d.onTick(t + 5000).decided());
+    }
+    {
+        PressDetector d;
+        expect("最初の押し: 何もしていなければ最初の押し", d.isFirstPress(0));
+        d.onKey(true, 0);
+        expect("最初の押し: 押している間は最初の押しでない", !d.isFirstPress(50));
+        d.onKey(false, 80);
+        expect("最初の押し: 区切りの前の押しは、一連の 2 回目", !d.isFirstPress(80 + 349));
+        expect("最初の押し: 区切りを過ぎた押しは、新しい一連の最初（確定がまだでも）", d.isFirstPress(80 + 350));
+    }
 }
 
 /** 明るさの計算。 */
@@ -234,7 +302,7 @@ void testConfig() {
                    config.updateCheck);
         expect("設定の既定: スクリーンショットは ~/Pictures/frame-aux-shortcuts",
                config.screenshotDir == "~/Pictures/frame-aux-shortcuts" && config.screenshotToSteam);
-        expect("設定の既定: カーソルのときに aux を元に戻すのはオフ", !config.originalAuxOnHeadPointer);
+        expect("設定の既定: カーソルのときに aux を元に戻すのはオン", config.originalAuxOnHeadPointer);
     }
     auto has = [](const std::vector<std::string>& warnings, const std::string& part) {
         for (const auto& w : warnings) {
@@ -322,7 +390,7 @@ void testConfig() {
                    config.press[2].type == ActionType::RoomViewToggle && config.press[4].type == ActionType::None &&
                    config.longPress.type == ActionType::DashboardOpen);
         expect("設定 v1: 書いていない新しい項目は既定値",
-               config.hudEnabled && config.muteBadge && config.runInBackground && !config.originalAuxOnHeadPointer);
+               config.hudEnabled && config.muteBadge && config.runInBackground && config.originalAuxOnHeadPointer);
     }
     {
         Config config;
@@ -349,7 +417,7 @@ void testConfig() {
         config.screenshotDir = "~/Pictures/x";
         config.screenshotToSteam = false;
         config.runInBackground = false;
-        config.originalAuxOnHeadPointer = true;
+        config.originalAuxOnHeadPointer = false;
         config.language = Language::En;
         config.updateCheck = false;
         config.commands = {{"c1", "通知 \"テスト\"", {"notify-send", "a\\b", "空白 のある 引数"}, false},
@@ -366,7 +434,7 @@ void testConfig() {
         std::string error;
         const bool ok = parseConfigText(json, read, warnings, error);
         expect("設定の書き出し: 読み直せる・知らせなし", ok && warnings.empty());
-        expect("設定の書き出し: version 3", json.find("\"version\": 3") != std::string::npos);
+        expect("設定の書き出し: version 4", json.find("\"version\": 4") != std::string::npos);
         expect("設定の書き出し: 読み直すと同じ", configToJson(read) == json);
         expect("設定の書き出し: 中身も同じ",
                read.longPressMs == 900 && read.multiPressGapMs == 250 && read.brightnessLevels == config.brightnessLevels &&
@@ -376,9 +444,9 @@ void testConfig() {
                    read.commands == config.commands && read.commandOrder == config.commandOrder &&
                    read.longPress.type == ActionType::Screenshot);
         expect("設定の書き出し: aux の元の動きとカーソルのときの設定",
-               read.press[4].type == ActionType::OriginalAux && read.originalAuxOnHeadPointer &&
+               read.press[4].type == ActionType::OriginalAux && !read.originalAuxOnHeadPointer &&
                    json.find("\"press_5\": { \"type\": \"original_aux\" }") != std::string::npos &&
-                   json.find("\"original_aux_on_head_pointer\": true") != std::string::npos);
+                   json.find("\"original_aux_on_head_pointer\": false") != std::string::npos);
         // 割り当ては id だけ（argv はアクションに書かない）
         expect("設定の書き出し: 割り当ては { type, command }",
                json.find("\"press_1\": { \"type\": \"command\", \"command\": \"c1\" }") != std::string::npos);
@@ -412,9 +480,54 @@ void testConfig() {
                                         config, warnings, error);
         expect("設定: original_aux と original_aux_on_head_pointer を読める・知らせなし",
                ok && warnings.empty() && config.press[0].type == ActionType::OriginalAux && config.originalAuxOnHeadPointer);
-        parseConfigText(R"({ "original_aux_on_head_pointer": "yes" })", config, warnings, error);
-        expect("設定: original_aux_on_head_pointer の型違いは既定値（オフ）で知らせる",
-               !config.originalAuxOnHeadPointer && has(warnings, "original_aux_on_head_pointer"));
+        parseConfigText(R"({ "version": 4, "original_aux_on_head_pointer": "yes" })", config, warnings, error);
+        expect("設定: original_aux_on_head_pointer の型違いは既定値（オン）で知らせる",
+               config.originalAuxOnHeadPointer && has(warnings, "original_aux_on_head_pointer"));
+    }
+    {
+        // version 4 で、original_aux_on_head_pointer の既定がオンになった（version 3 までの false は一度だけオンにする）
+        Config config;
+        std::vector<std::string> warnings;
+        std::string error;
+        expect("設定: version 3 の false はオンにして知らせる",
+               parseConfigText(R"({ "version": 3, "original_aux_on_head_pointer": false })", config, warnings, error) &&
+                   config.originalAuxOnHeadPointer && has(warnings, "original_aux_on_head_pointer") && warnings.size() == 1);
+        warnings.clear();
+        config = Config();
+        parseConfigText(R"({ "original_aux_on_head_pointer": false })", config, warnings, error);
+        expect("設定: version が無い false もオンにして知らせる",
+               config.originalAuxOnHeadPointer && has(warnings, "original_aux_on_head_pointer"));
+        warnings.clear();
+        config = Config();
+        parseConfigText(R"({ "version": 2, "original_aux_on_head_pointer": false })", config, warnings, error);
+        expect("設定: version 2 の false もオンにする", config.originalAuxOnHeadPointer);
+        warnings.clear();
+        config = Config();
+        parseConfigText(R"({ "version": 3, "original_aux_on_head_pointer": true })", config, warnings, error);
+        expect("設定: version 3 の true はそのまま・知らせなし", config.originalAuxOnHeadPointer && warnings.empty());
+        warnings.clear();
+        config = Config();
+        parseConfigText(R"({ "version": 4, "original_aux_on_head_pointer": false })", config, warnings, error);
+        expect("設定: version 4 の false はそのまま・知らせなし", !config.originalAuxOnHeadPointer && warnings.empty());
+        warnings.clear();
+        config = Config();
+        config.originalAuxOnHeadPointer = false;
+        parseConfigText(R"({ "version": 3 })", config, warnings, error);
+        expect("設定: 書いていなければオン（version 3・4・無し）・知らせなし",
+               config.originalAuxOnHeadPointer && warnings.empty());
+        for (const char* text : {R"({ "version": 4 })", "{}"}) {
+            warnings.clear();
+            Config fresh;
+            fresh.originalAuxOnHeadPointer = false;
+            parseConfigText(text, fresh, warnings, error);
+            expect("設定: 書いていなければオン（version 4・無し）", fresh.originalAuxOnHeadPointer && warnings.empty());
+        }
+        Config off;
+        off.originalAuxOnHeadPointer = false;
+        Config again;
+        parseConfigText(configToJson(off), again, warnings, error);
+        expect("設定: オフにして保存すると、読み直してもオフ（version 4）",
+               !again.originalAuxOnHeadPointer && configToJson(off).find("\"version\": 4") != std::string::npos);
     }
 }
 
@@ -434,10 +547,91 @@ void testHeadPointer() {
     expect("カーソル: ポインターの番号が残っていても、0 本ならカーソル", isHeadPointer(sample));
 
     expect("aux の扱い: パネルを閉じたら戻す設定でパネルが無ければ元のまま",
-           decideAuxMode(false, true, true) == AuxMode::Original && decideAuxMode(false, false, false) == AuxMode::Original);
-    expect("aux の扱い: 設定がオフならカーソルでもショートカット", decideAuxMode(true, false, true) == AuxMode::Shortcuts);
-    expect("aux の扱い: 設定がオンでカーソルなら返す", decideAuxMode(true, true, true) == AuxMode::HandedBack);
-    expect("aux の扱い: 設定がオンでもコントローラーならショートカット", decideAuxMode(true, true, false) == AuxMode::Shortcuts);
+           decideAuxMode(false, true, true, false) == AuxMode::Original &&
+               decideAuxMode(false, false, false, false) == AuxMode::Original);
+    expect("aux の扱い: 設定がオフならカーソルでもショートカット", decideAuxMode(true, false, true, false) == AuxMode::Shortcuts);
+    expect("aux の扱い: 設定がオンでカーソルなら返す", decideAuxMode(true, true, true, false) == AuxMode::HandedBack);
+    expect("aux の扱い: 設定がオンでもコントローラーならショートカット",
+           decideAuxMode(true, true, false, false) == AuxMode::Shortcuts);
+    expect("aux の扱い: 止めていれば、コントローラーがあってもなくても止めたまま（カーソルより強い）",
+           decideAuxMode(true, true, false, true) == AuxMode::Paused && decideAuxMode(true, true, true, true) == AuxMode::Paused &&
+               decideAuxMode(true, false, true, true) == AuxMode::Paused);
+    expect("aux の扱い: ショートカットを使わない間は、止めていても元のまま",
+           decideAuxMode(false, true, true, true) == AuxMode::Original);
+    expect("aux の扱い: 数えるキーコード（置き換えている間は 656、返している・止めている間は 353、使わない間は数えない）",
+           auxPressCode(AuxMode::Shortcuts) == kAuxStandInCode && auxPressCode(AuxMode::HandedBack) == kAuxOriginalCode &&
+               auxPressCode(AuxMode::Paused) == kAuxOriginalCode && auxPressCode(AuxMode::Original) == 0);
+    {
+        PressResult once;
+        once.kind = PressResult::Kind::Count;
+        once.count = 1;
+        PressResult five;
+        five.kind = PressResult::Kind::Count;
+        five.count = 5;
+        PressResult longPress;
+        longPress.kind = PressResult::Kind::LongPress;
+        PressResult tooMany;
+        tooMany.kind = PressResult::Kind::TooMany;
+        tooMany.count = 7;
+        PressResult toggle;
+        toggle.kind = PressResult::Kind::Toggle;
+        toggle.count = kPauseToggleCount;
+        const PressResult none;
+        expect("押し方の使い方: 置き換えている間は、1〜5 回押し・長押し・6 回以上をショートカットに",
+               pressUseFor(AuxMode::Shortcuts, once) == PressUse::Shortcut &&
+                   pressUseFor(AuxMode::Shortcuts, five) == PressUse::Shortcut &&
+                   pressUseFor(AuxMode::Shortcuts, longPress) == PressUse::Shortcut &&
+                   pressUseFor(AuxMode::Shortcuts, tooMany) == PressUse::Shortcut);
+        expect("押し方の使い方: 10 回押しは、置き換えている間・カーソルの間・止めている間のどれでも止める・戻す",
+               pressUseFor(AuxMode::Shortcuts, toggle) == PressUse::TogglePause &&
+                   pressUseFor(AuxMode::HandedBack, toggle) == PressUse::TogglePause &&
+                   pressUseFor(AuxMode::Paused, toggle) == PressUse::TogglePause);
+        expect("押し方の使い方: 止めている間は、1〜5 回押し・長押し・6 回以上を使わない",
+               pressUseFor(AuxMode::Paused, once) == PressUse::Ignore && pressUseFor(AuxMode::Paused, five) == PressUse::Ignore &&
+                   pressUseFor(AuxMode::Paused, longPress) == PressUse::Ignore &&
+                   pressUseFor(AuxMode::Paused, tooMany) == PressUse::Ignore);
+        expect("押し方の使い方: カーソルの間も、10 回押しのほかは使わない（今までどおり SteamVR だけが受け取る）",
+               pressUseFor(AuxMode::HandedBack, once) == PressUse::Ignore &&
+                   pressUseFor(AuxMode::HandedBack, longPress) == PressUse::Ignore);
+        expect("押し方の使い方: ショートカットを使わない間・確定していないときは何もしない",
+               pressUseFor(AuxMode::Original, toggle) == PressUse::Ignore &&
+                   pressUseFor(AuxMode::Original, once) == PressUse::Ignore &&
+                   pressUseFor(AuxMode::Shortcuts, none) == PressUse::Ignore);
+    }
+    {
+        // 通しの流れ: 置き換えている間に 10 回押して止める → 止めている間は元の aux（353）で数え、1 回押しは使わない →
+        // もう一度 10 回押して戻す → コントローラーがあればショートカット、無ければ従来の aux のまま
+        bool paused = false;
+        AuxMode mode = decideAuxMode(true, true, false, paused);
+        PressDetector::Params params;
+        params.toggleCount = kPauseToggleCount;
+        PressDetector d(params);
+        int64_t t = 0;
+        for (int i = 0; i < 10; ++i) {
+            tap(d, t);
+            t += 200;
+        }
+        if (pressUseFor(mode, d.onTick(t + 1000)) == PressUse::TogglePause) paused = !paused;
+        mode = decideAuxMode(true, true, false, paused);
+        expect("通し: 10 回押しで止める（353 で数える）", paused && mode == AuxMode::Paused && auxPressCode(mode) == kAuxOriginalCode);
+        d.reset();
+        t += 2000;
+        tap(d, t);
+        expect("通し: 止めている間の 1 回押しは使わない", pressUseFor(mode, d.onTick(t + 350)) == PressUse::Ignore);
+        expect("通し: 止めている間にコントローラーが外れても止めたまま", decideAuxMode(true, true, true, paused) == AuxMode::Paused);
+        t += 2000;
+        for (int i = 0; i < 10; ++i) {
+            tap(d, t);
+            t += 200;
+        }
+        if (pressUseFor(mode, d.onTick(t + 1000)) == PressUse::TogglePause) paused = !paused;
+        expect("通し: もう一度 10 回押すと戻す（コントローラーがあればショートカット、無ければ従来の aux）",
+               !paused && decideAuxMode(true, true, false, paused) == AuxMode::Shortcuts &&
+                   decideAuxMode(true, true, true, paused) == AuxMode::HandedBack);
+        expect("通し: 従来の aux の間に 10 回押すと止める（コントローラーがつながっても止めたまま）",
+               pressUseFor(AuxMode::HandedBack, PressResult{PressResult::Kind::Toggle, 10}) == PressUse::TogglePause &&
+                   decideAuxMode(true, true, false, true) == AuxMode::Paused);
+    }
 
     HeadPointerTracker tracker;  // 既定: カーソルまで 2 秒・戻るまで 0.5 秒・つないでから 5 秒は待つ
     tracker.reset(0);
@@ -490,6 +684,14 @@ void testStatus() {
         expect("状態: handed_back を読み直せる", parseStatusText(statusToJson(back), backRead, error) && backRead.handedBack &&
                                                     !backRead.active);
         expect("状態: handed_back が無ければ false", !read.handedBack);
+        Status paused;
+        paused.paused = true;
+        Status pausedRead;
+        expect("状態: paused（10 回押しで止めている）を読み直せる",
+               parseStatusText(statusToJson(paused), pausedRead, error) && pausedRead.paused && !pausedRead.active &&
+                   !pausedRead.handedBack);
+        expect("状態: paused が無ければ false（前の版の本体）", !read.paused && parseStatusText("{}", pausedRead, error) &&
+                                                                 !pausedRead.paused);
     }
     expect("状態: ファイルの形（apps・mic_muted・last_press.kind）",
            json.find("\"apps\": { \"frame-perf-overlay\": \"stopped\" }") != std::string::npos &&
@@ -647,6 +849,19 @@ void testTextAndHud() {
                back.title == "aux を従来の動きに戻しました" && back.sub == "コントローラーが接続されていない間" && !back.error &&
                    again.title == "aux のショートカットに戻しました" && again.sub.empty() &&
                    makeHandBackToast(true, Language::En).title == "aux is back to normal");
+        const HudToast paused = makePauseToast(true, false, Language::Ja);
+        const HudToast resumed = makePauseToast(false, false, Language::Ja);
+        const HudToast resumedBack = makePauseToast(false, true, Language::Ja);
+        expect("お知らせ: 10 回押しで止めた（2 行目は戻し方）",
+               paused.title == "aux のショートカットを止めました" && paused.sub == "もう一度 10 回押すと戻ります" &&
+                   paused.icon == Icon::Pause && !paused.error);
+        expect("お知らせ: 10 回押しで戻した（コントローラーが無ければ、まだ従来の aux と書く）",
+               resumed.title == "aux のショートカットに戻しました" && resumed.sub.empty() && resumed.icon == Icon::Play &&
+                   resumedBack.title == resumed.title && resumedBack.sub == "コントローラーが接続されるまでは従来の aux");
+        expect("お知らせ: 10 回押しで止めた・戻した（英語）",
+               makePauseToast(true, false, Language::En).title == "aux shortcuts paused" &&
+                   makePauseToast(true, false, Language::En).sub == "Press aux 10 times to resume" &&
+                   makePauseToast(false, false, Language::En).title == "aux shortcuts resumed");
     }
     press.kind = PressRecord::Kind::TooMany;
     press.count = 6;
@@ -1094,19 +1309,23 @@ void testPanel() {
         expect("パネル: 回数の区切りは 0.05 秒刻み", config.multiPressGapMs == 300);
         for (int i = 0; i < 20; ++i) applyPanelAction({K::GapDec, 0, 0}, config);
         expect("パネル: 回数の区切りは 0.2 秒から", config.multiPressGapMs == 200);
-        expect("パネル: コントローラーが接続されていないときは aux を従来の動きに戻すをオン",
-               applyPanelAction({K::HeadPointerOn, 0, 0}, config) && config.originalAuxOnHeadPointer);
+        expect("パネル: コントローラーが接続されていないときは aux を従来の動きに戻すは、既定でオン",
+               config.originalAuxOnHeadPointer && !applyPanelAction({K::HeadPointerOn, 0, 0}, config));
+        expect("パネル: コントローラーが接続されていないときは aux を従来の動きに戻すをオフ",
+               applyPanelAction({K::HeadPointerOff, 0, 0}, config) && !config.originalAuxOnHeadPointer);
+        expect("パネル: またオンにする", applyPanelAction({K::HeadPointerOn, 0, 0}, config) && config.originalAuxOnHeadPointer);
         expect("パネル: もう一度オンにしても変わらない", !applyPanelAction({K::HeadPointerOn, 0, 0}, config));
         expect("パネル: aux の元の動きを割り当てる",
                applyPanelAction({K::Assign, static_cast<int>(ActionType::OriginalAux), 0}, config) &&
                    config.press[0].type == ActionType::OriginalAux);
         config.language = Language::En;
         config.runInBackground = false;
+        config.originalAuxOnHeadPointer = false;
         expect("パネル: すべて既定に戻す（言語は残す）",
                applyPanelAction({K::ResetAll, 0, 0}, config) && config.longPressMs == 600 && config.runInBackground &&
-                   !config.originalAuxOnHeadPointer && config.language == Language::En);
-        expect("パネル: コントローラーが接続されていないときは aux を従来の動きに戻すをオフ（既定のまま）",
-               !applyPanelAction({K::HeadPointerOff, 0, 0}, config) && !config.originalAuxOnHeadPointer);
+                   config.originalAuxOnHeadPointer && config.language == Language::En);
+        expect("パネル: コントローラーが接続されていないときは aux を従来の動きに戻すをオン（既定のまま）",
+               !applyPanelAction({K::HeadPointerOn, 0, 0}, config) && config.originalAuxOnHeadPointer);
     }
 
     {
@@ -2568,12 +2787,12 @@ void testEye() {
                    config.tap[0].type == ActionType::EyeRelearn);
         const std::string json = configToJson(config);
         Config again;
-        expect("設定: 目のアクションを書いて読み直すと同じ・version は 3",
+        expect("設定: 目のアクションを書いて読み直すと同じ・version は 4",
                parseConfigText(json, again, warnings, error) && configToJson(again) == json &&
                    json.find("\"press_1\": { \"type\": \"eye_recenter\" }") != std::string::npos &&
                    json.find("\"long_press\": { \"type\": \"eye_fit\" }") != std::string::npos &&
                    json.find("\"tap_2\": { \"type\": \"eye_relearn\" }") != std::string::npos &&
-                   json.find("\"version\": 3") != std::string::npos);
+                   json.find("\"version\": 4") != std::string::npos);
         expect("設定: 目のアクションに SteamVR は要らない（--test-action でつながない）",
                !actionSpec(ActionType::EyeRecenter).needsVr && !actionSpec(ActionType::EyeFit).needsVr &&
                    !actionSpec(ActionType::EyeRelearn).needsVr);
@@ -2777,6 +2996,85 @@ void testEye() {
     }
 }
 
+/** aux の元の動きの長押し: 押したままにし始める・やめるの決め方と、押し方の判定とのつながり。 */
+void testAuxHold() {
+    PressResult longPress;
+    longPress.kind = PressResult::Kind::LongPress;
+    PressResult once;
+    once.kind = PressResult::Kind::Count;
+    once.count = 1;
+    expect("長押しの押したまま: 長押しに aux の元の動きなら始める", startsAuxHold(longPress, ActionType::OriginalAux));
+    expect("長押しの押したまま: 長押しの割り当てがほかのアクションなら始めない",
+           !startsAuxHold(longPress, ActionType::DashboardOpen) && !startsAuxHold(longPress, ActionType::None));
+    expect("長押しの押したまま: 1 回押しは（長押しが aux の元の動きでも）始めない",
+           !startsAuxHold(once, ActionType::OriginalAux));
+    PressResult none;
+    expect("長押しの押したまま: 確定していなければ始めない", !startsAuxHold(none, ActionType::OriginalAux));
+    {
+        AuxHoldTracker h;
+        expect("長押しの押したまま: 始める前は何が来てもやめない（締め切りなし）",
+               !h.holding() && h.onKey(kAuxOriginalCode, 0) == AuxHoldEnd::None &&
+                   h.onTick(1000000, false) == AuxHoldEnd::None && h.onConfig(ActionType::None) == AuxHoldEnd::None &&
+                   h.nextDeadlineMs() == -1);
+        h.start(1000, true);
+        expect("長押しの押したまま: 始めたら押したまま・締め切りは上限の時間",
+               h.holding() && h.nextDeadlineMs() == 1000 + kMaxAuxHoldMs);
+        expect("長押しの押したまま: 置き換え先（656）の離し（カーネルが出す）ではやめない",
+               h.onKey(kAuxStandInCode, 0) == AuxHoldEnd::None);
+        expect("長押しの押したまま: 自分で書いた 353 の押し・オートリピートではやめない",
+               h.onKey(kAuxOriginalCode, 1) == AuxHoldEnd::None && h.onKey(kAuxOriginalCode, 2) == AuxHoldEnd::None);
+        expect("長押しの押したまま: 音量 +（115）の離しではやめない", h.onKey(115, 0) == AuxHoldEnd::None);
+        expect("長押しの押したまま: 本物の aux の離し（353 の 0）でやめる", h.onKey(kAuxOriginalCode, 0) == AuxHoldEnd::Released);
+        expect("長押しの押したまま: 上限の 1 ms 前ではやめない", h.onTick(1000 + kMaxAuxHoldMs - 1, true) == AuxHoldEnd::None);
+        expect("長押しの押したまま: 上限の時間でやめる", h.onTick(1000 + kMaxAuxHoldMs, true) == AuxHoldEnd::TooLong);
+        expect("長押しの押したまま: SteamVR とのつながりが切れたらやめる", h.onTick(2000, false) == AuxHoldEnd::VrLost);
+        expect("長押しの押したまま: 長押しの割り当てが aux の元の動きのままなら、設定が変わっても続ける",
+               h.onConfig(ActionType::OriginalAux) == AuxHoldEnd::None);
+        expect("長押しの押したまま: 長押しの割り当てが変わったらやめる",
+               h.onConfig(ActionType::MicMuteToggle) == AuxHoldEnd::ConfigChanged);
+        h.clear();
+        expect("長押しの押したまま: やめたら何が来てもやめない（締め切りなし）",
+               !h.holding() && h.onKey(kAuxOriginalCode, 0) == AuxHoldEnd::None &&
+                   h.onTick(1000 + kMaxAuxHoldMs, false) == AuxHoldEnd::None && h.nextDeadlineMs() == -1);
+    }
+    {
+        AuxHoldTracker h;
+        h.start(0, false);
+        expect("長押しの押したまま: SteamVR につながずに始めたら、つながっていなくてもやめない",
+               h.onTick(5000, false) == AuxHoldEnd::None);
+    }
+    {
+        // 押し方の判定とのつながり: 長押しが確定 → 656 が対応表から消えてカーネルが 656 の離しを出す → 本物の離しは 353 で来る
+        PressDetector d;
+        AuxHoldTracker h;
+        d.onKey(true, 0);
+        const PressResult result = d.onTick(600);
+        expect("長押しの押したまま: 600 ms で長押しが確定して、押したままにし始める",
+               startsAuxHold(result, ActionType::OriginalAux));
+        h.start(600, true);
+        expect("長押しの押したまま: カーネルが出す 656 の離しは、押し方に数えない", !d.onKey(false, 601).decided());
+        expect("長押しの押したまま: 押したままの間、押し方の締め切りは無い", d.nextDeadlineMs() == -1 && !d.pressed());
+        expect("長押しの押したまま: 3 秒後の本物の離しでやめる", h.onKey(kAuxOriginalCode, 0) == AuxHoldEnd::Released);
+        h.clear();
+        int64_t t = 4000;
+        tap(d, t);
+        expect("長押しの押したまま: やめた後の 1 回押しは、ふつうに 1 回として確定",
+               is(d.onTick(t + 350), PressResult::Kind::Count, 1));
+    }
+    for (const Language lang : {Language::Ja, Language::En}) {
+        const UiText& t = uiText(lang);
+        const std::string tag = lang == Language::Ja ? "（日本語）" : "（英語）";
+        expect("長押しの押したまま: 長押しのカードの説明は 1 回押しのものと別" + tag,
+               t.stOriginalHold != nullptr && *t.stOriginalHold != '\0' && std::string(t.stOriginalHold) != t.stOriginal);
+    }
+    bool allTexts = true;
+    for (const AuxHoldEnd end : {AuxHoldEnd::Released, AuxHoldEnd::TooLong, AuxHoldEnd::VrLost, AuxHoldEnd::ConfigChanged,
+                                 AuxHoldEnd::ModeChanged, AuxHoldEnd::Shutdown}) {
+        if (*auxHoldEndText(end) == '\0') allTexts = false;
+    }
+    expect("長押しの押したまま: やめる理由のログの文言がすべてある", allTexts);
+}
+
 int main() {
     testPressDetector();
     testBrightness();
@@ -2795,6 +3093,7 @@ int main() {
     testMedia();
     testRecenter();
     testEye();
+    testAuxHold();
     std::printf("\n%d 件中 %d 件が合格\n", gTotal, gTotal - gFailures);
     return gFailures == 0 ? 0 : 1;
 }

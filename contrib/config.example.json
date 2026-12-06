@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "long_press_ms": 600,
   "multi_press_gap_ms": 350,
   "brightness_levels": [100, 60, 40],
@@ -8,7 +8,7 @@
   "screenshot_dir": "~/Pictures/frame-aux-shortcuts",
   "screenshot_to_steam": true,
   "run_in_background": true,
-  "original_aux_on_head_pointer": false,
+  "original_aux_on_head_pointer": true,
   "language": "ja",
   "update_check": true,
   "commands": [

@@ -4,14 +4,19 @@
 // evdev を grab せずに読んで押し方を判定する。終わるとき（正常終了・SIGTERM・SIGINT・SIGHUP・SIGUSR2・SteamVR の終了・
 // 致命的なシグナル）には必ず 656 → 353 に戻す。SIGKILL では戻らないので、そのときは --restore か再起動で戻す。
 // 設定の run_in_background が false なら、設定パネル（frame-aux-shortcuts-panel）が動いている間だけ置き換える。
+// 長押しに aux の元の動きを割り当てると、長押しが確定したときから本物の aux を離すまで、KEY_SELECT を押したままにして
+// SteamVR に届ける（ドラッグ・スクロール。aux_hold.h・keymap.h の beginHold）。
 // 設定の original_aux_on_head_pointer が true なら、SteamVR がヘッドセットのカーソルで操作している間（コントローラーが無い間）は
 // 置き換えをやめて aux を SteamVR に返す（カーソルのクリックに使えるように）。
+// aux をちょうど 10 回押すと、ショートカットを止める（置き換えをやめて aux を SteamVR に返す）・戻す。止めている間も
+// gpio-keys を grab せずに読み続け、元のキーコード（353）で 10 回押しだけを数える。止めたことは覚えない（本体が終わるまで）。
 // タップ（設定の actions.tap_2 / tap_3）に割り当てがあれば、ヘッドセットをかぶっている間だけ、ヘッドセットの姿勢を
 // 250 Hz で読んで 2 回・3 回タップを判定する（tap_detector.h）。割り当てが無ければ姿勢は読まない（250 Hz で起きない）。
 // 状態（最後の押し方・ミュート・明るさなど）は $XDG_RUNTIME_DIR/frame-aux-shortcuts/status.json に書き、設定パネルが読む。
 // sudo は使わない（steamos は input グループなので /dev/input/event* を読み書きできる）。
 #include "action_worker.h"
 #include "actions.h"
+#include "aux_hold.h"
 #include "brightness.h"
 #include "command.h"
 #include "config.h"
@@ -25,6 +30,7 @@
 #include "mic_monitor.h"
 #include "osc.h"
 #include "press_detector.h"
+#include "room_view.h"
 #include "runtime.h"
 #include "sound.h"
 #include "status.h"
@@ -81,6 +87,20 @@ constexpr int64_t kPointerPollMs = 500;   ///< カーソルの判定に使う値
 constexpr int64_t kTapSampleMs = kTapSamplePeriodUs / 1000;  ///< タップの判定のために姿勢を読む間隔（かぶっていて、タップを使う間だけ）
 constexpr int kMicFastMs = 1000;          ///< ミュートを読む間隔（ミュート中の表示か設定パネルが要るとき）
 constexpr int kMicSlowMs = 5000;          ///< ミュートを読む間隔（それ以外）
+/**
+ * 元の動きのまま 10 回押して止めた・戻したあと、パススルーを押す前の状態に戻すまで待つ時間（SteamVR の 2 回押しの
+ * 切り替えが終わるのを待つ。確定は最後に離してから回数の区切りの時間のあとなので、最後の押しからはもっと空く）。
+ */
+constexpr int64_t kRoomViewSettleMs = 1500;
+
+/** aux の扱いが変わったときの、視界のお知らせ。 */
+enum class AuxNotice {
+    None,           ///< 出さない
+    HandBack,       ///< カーソルの間なので aux を SteamVR に返した
+    ShortcutsBack,  ///< 返していたのをショートカットに戻した
+    Paused,         ///< 10 回押しでショートカットを止めた
+    Resumed,        ///< 10 回押しでショートカットに戻した
+};
 
 /** コマンドラインの内容。 */
 struct Options {
@@ -137,7 +157,7 @@ void printUsage() {
     std::printf(
         "使い方: frame-aux-shortcuts [オプション]\n"
         "  （なし）             常駐する。aux ボタンを置き換えて、押し方ごとのアクションを動かす\n"
-        "  --restore            キー対応表を元に戻す（656 → 353）だけをして終わる\n"
+        "  --restore            キー対応表を元に戻す（656 → 353。押されたままの KEY_SELECT は離す）だけをして終わる\n"
         "  --show-keymap        キー対応表を読んで表示するだけで終わる（書き換えない）\n"
         "  --test-action TYPE   アクションを 1 回だけ実行して終わる（キー対応表は触らない）\n"
         "                       TYPE: mic_mute_toggle / brightness_cycle / room_view_toggle / screenshot /\n"
@@ -276,13 +296,19 @@ int runRestore() {
     }
     const std::string before = formatKeymap(readKeymap(fd));
     const int restored = swapKeycode(fd, kAuxStandInCode, kAuxOriginalCode);
+    const int restoreErr = errno;
     const std::string after = formatKeymap(readKeymap(fd));
+    // 本体が aux の元の動きの長押しの途中で止まっていたら、KEY_SELECT が押されたまま残っていることがあるので離す
+    const int released = restored < 0 ? 0 : releaseStuckOriginal(fd);
     ::close(fd);
     if (restored < 0) {
-        std::fprintf(stderr, "[戻す] %s の対応表を書き換えられません: %s\n", device.c_str(), std::strerror(errno));
+        std::fprintf(stderr, "[戻す] %s の対応表を書き換えられません: %s\n", device.c_str(), std::strerror(restoreErr));
         return 1;
     }
-    std::printf("%s %s → %s（%d 項目を戻しました）\n", device.c_str(), before.c_str(), after.c_str(), restored);
+    std::printf("%s %s → %s（%d 項目を戻しました）%s\n", device.c_str(), before.c_str(), after.c_str(), restored,
+                released > 0    ? "。押されたままの KEY_SELECT を離しました"
+                : released < 0 ? "。KEY_SELECT が押されたままかを確かめられませんでした"
+                               : "");
     return 0;
 }
 
@@ -493,6 +519,21 @@ int runDumpHud(const Options& options) {
             }
             ++written;
         }
+        // 10 回押しで止めた・戻した（コントローラーが無いので、戻してもまだ従来の aux）
+        const struct {
+            const char* name;
+            bool paused;
+            bool handedBack;
+        } pauses[] = {{"paused", true, false}, {"resumed", false, false}, {"resumed-hand-back", false, true}};
+        for (const auto& pause : pauses) {
+            renderer.renderToast(makePauseToast(pause.paused, pause.handedBack, lang));
+            const std::string path = options.dumpDir + "/hud-" + suffix + "-" + pause.name + ".png";
+            if (!renderer.writeToastPng(path)) {
+                std::fprintf(stderr, "PNG を書き出せませんでした: %s\n", path.c_str());
+                return 1;
+            }
+            ++written;
+        }
         for (const bool handedBack : {true, false}) {
             renderer.renderToast(makeHandBackToast(handedBack, lang));
             const std::string path = options.dumpDir + "/hud-" + suffix + (handedBack ? "-hand-back" : "-shortcuts-back") + ".png";
@@ -524,6 +565,7 @@ PressDetector::Params detectorParams(const Config& config) {
     params.longPressMs = config.longPressMs;
     params.multiPressGapMs = config.multiPressGapMs;
     params.maxCount = kMaxPressCount;
+    params.toggleCount = kPauseToggleCount;
     return params;
 }
 
@@ -578,20 +620,88 @@ public:
     }
 
     /**
-     * aux の扱いが変わったときに呼ぶ（置き換えているか・カーソルの間なので SteamVR に返しているか）。
-     * @param active 置き換えていれば true
-     * @param handedBack カーソルの間なので返していれば true（返している間も、ミュート中の表示は出したままにする）
-     * @param notify 視界にお知らせを出す（返した・ショートカットに戻したとき）
+     * aux の扱いが変わったときに呼ぶ（置き換えているか・カーソルの間なので返しているか・止めているので返しているか）。
+     * 返している間も、ミュート中の表示は出したままにする。押し方を数えるキーコードもここで変わる（auxPressCode()）。
+     * @param mode 扱い
+     * @param paused 10 回押しで止めている（状態ファイル用。ショートカットを使わない間も覚えている）
+     * @param notice 視界のお知らせ（止めた・戻したときは音も鳴らす）
      */
-    void setAuxState(bool active, bool handedBack, bool notify) {
-        handedBack_ = handedBack;
-        status_.handedBack = handedBack;
-        setActive(active);
-        if (notify && config_.hudEnabled && vr_.connected()) {
-            overlay_.showToast(hud_.renderToast(makeHandBackToast(handedBack, config_.language)),
-                               static_cast<double>(nowMs()) / 1000.0);
-        }
+    void setAuxState(AuxMode mode, bool paused, AuxNotice notice) {
+        const bool modeChanged = mode != mode_;
+        mode_ = mode;
+        status_.handedBack = mode == AuxMode::HandedBack;
+        status_.paused = paused;
+        if (modeChanged) detector_.reset();  // 数えるキーコードが変わるので、途中の回数を捨てる
+        setActive(mode == AuxMode::Shortcuts);
+        if (notice == AuxNotice::None) return;
+        if (notice == AuxNotice::Paused || notice == AuxNotice::Resumed) playFeedbackSound(soundSettingsOf(config_), true);
+        if (!config_.hudEnabled || !vr_.connected()) return;
+        const HudToast toast = notice == AuxNotice::HandBack        ? makeHandBackToast(true, config_.language)
+                               : notice == AuxNotice::ShortcutsBack ? makeHandBackToast(false, config_.language)
+                                                                    : makePauseToast(notice == AuxNotice::Paused,
+                                                                                     mode == AuxMode::HandedBack,
+                                                                                     config_.language);
+        overlay_.showToast(hud_.renderToast(toast), static_cast<double>(nowMs()) / 1000.0);
     }
+
+    /** @return 押し方を数える gpio-keys のキーコード（数えないなら 0） */
+    unsigned pressCode() const { return auxPressCode(mode_); }
+
+    /**
+     * 数えているキーコードの押し・離しを判定に渡し、確定した押し方を使う。
+     * SteamVR に返している間の一連の最初の押しでは、パススルーの状態を覚える（10 回押しで止める・戻すとき、
+     * 元の動きの 2 回押しで変わったパススルーを、あとで戻すため）。
+     * @param down 押したら true、離したら false
+     * @param at その時刻（ms、単調増加）
+     */
+    void onAuxKey(bool down, int64_t at) {
+        if (down) {
+            roomViewRestoreAt_ = -1;  // 新しく押したら、前の 10 回押しのあとの戻しはやめる（押した人の操作を優先する）
+            if (detector_.isFirstPress(at)) roomViewBefore_ = mode_ == AuxMode::Shortcuts ? -1 : readRoomView();
+        }
+        handlePress(detector_.onKey(down, at));
+    }
+
+    /**
+     * 10 回押しで止める・戻すが確定したかを返して、忘れる（メインループが止める・戻すを切り替える）。
+     * @return 確定していれば true
+     */
+    bool takePauseToggle() {
+        const bool requested = pauseToggleRequested_;
+        pauseToggleRequested_ = false;
+        return requested;
+    }
+
+    /**
+     * 元の動きのまま 10 回押したあと、パススルーが押す前と違っていれば戻す（待つ時間が過ぎていれば）。
+     * 送るのは作業用スレッド（結果はログと状態ファイルだけ。音・お知らせは出さない）。
+     * @param now 今の時刻（ms、単調増加）
+     */
+    void tickRoomViewRestore(int64_t now) {
+        if (roomViewRestoreAt_ < 0 || now < roomViewRestoreAt_) return;
+        roomViewRestoreAt_ = -1;
+        const int current = readRoomView();
+        if (current < 0 || current == roomViewRestoreTo_) {
+            std::fprintf(stderr, "[パススルー] 10 回押しのあと: %s\n",
+                         current < 0 ? "今の状態を読めないので、そのままにします" : "押す前と同じなので、そのままにします");
+            return;
+        }
+        const bool target = roomViewRestoreTo_ == 1;
+        std::fprintf(stderr, "[パススルー] 10 回押しで切り替わったので、押す前の%sに戻します\n", target ? "オン" : "オフ");
+        PressRecord record;  // kind が None: 押し方の結果ではない（collectFinished() で音・お知らせを出さない）
+        record.action = ActionType::RoomViewToggle;
+        worker_.post("10 回押しのあとのパススルーの戻し", record, [target]() {
+            std::string error;
+            ActionOutcome result;
+            result.ok = sendRoomViewEnabled(target, error);
+            result.value = target ? "on" : "off";
+            result.detail = result.ok ? "送りました" : "送れません: " + error;
+            return result;
+        });
+    }
+
+    /** @return 次に tickRoomViewRestore() を呼ぶ時刻（ms、単調増加。予定がなければ -1） */
+    int64_t nextRoomViewRestoreMs() const { return roomViewRestoreAt_; }
 
     /**
      * カーソルの判定を最初から（カーソルでない状態）にする。SteamVR につないだときに呼ぶ。
@@ -627,8 +737,11 @@ public:
      */
     void setPanelRunning(bool running) { panelRunning_ = running; }
 
-    /** 設定が変わったときに呼ぶ（判定の時間・ミュート中の表示の言語やオン・オフ）。 */
+    /** 設定が変わったときに呼ぶ（判定の時間・ミュート中の表示の言語やオン・オフ・長押しの割り当て）。 */
     void onConfigChanged() {
+        // 長押しの割り当てが aux の元の動きでなくなったら、押したままをやめる
+        const AuxHoldEnd end = hold_.onConfig(config_.longPress.type);
+        if (end != AuxHoldEnd::None) endHold(end);
         detector_.setParams(detectorParams(config_));
         // 3 回タップに何も割り当てていなければ、2 回目のタップでその場で 2 回タップにする（3 回目を待たない）
         tap_.setFireDoubleImmediately(config_.tap[1].type == ActionType::None);
@@ -642,11 +755,32 @@ public:
      */
     void handlePress(const PressResult& result) {
         if (!result.decided()) return;
+        const PressUse use = pressUseFor(mode_, result);
+        if (use == PressUse::TogglePause) {
+            std::fprintf(stderr, "[押し方] %d 回押し: aux のショートカットを%s\n", result.count,
+                         mode_ == AuxMode::Paused ? "戻します" : "止めます");
+            pauseToggleRequested_ = true;
+            // 元の動きのまま押した（SteamVR にも届いた）なら、2 回押しで変わったパススルーをあとで戻す
+            if (roomViewBefore_ >= 0) {
+                roomViewRestoreTo_ = roomViewBefore_;
+                roomViewRestoreAt_ = nowMs() + kRoomViewSettleMs;
+            }
+            roomViewBefore_ = -1;
+            return;
+        }
+        if (use == PressUse::Ignore) {
+            // SteamVR に返している間の押し方（押しは SteamVR が受け取っている）。止めている間は長押しの押したままも始めない
+            std::fprintf(stderr, "[押し方] %s（SteamVR に返している間なので、ショートカットにしません）\n",
+                         result.kind == PressResult::Kind::LongPress ? "長押し"
+                                                                     : (std::to_string(result.count) + " 回押し").c_str());
+            return;
+        }
         PressRecord record;
         record.at = static_cast<long long>(std::time(nullptr));
         record.count = result.count;
         if (result.kind == PressResult::Kind::TooMany) {
-            std::fprintf(stderr, "[押し方] %d 回押し: %d 回を超えたので何もしません\n", result.count, kMaxPressCount);
+            std::fprintf(stderr, "[押し方] %d 回押し: 1〜%d 回押しでも %d 回押しでもないので何もしません\n", result.count,
+                         kMaxPressCount, kPauseToggleCount);
             record.kind = PressRecord::Kind::TooMany;
             status_.lastPress = record;
             writeStatus();
@@ -656,7 +790,47 @@ public:
         record.kind = longPress ? PressRecord::Kind::Long : PressRecord::Kind::Count;
         const Action& action = longPress ? config_.longPress : config_.press[result.count - 1];
         const std::string name = longPress ? std::string("長押し") : std::to_string(result.count) + " 回押し";
+        if (startsAuxHold(result, config_.longPress.type) && startHold(name, record)) return;
         runAssigned("押し方", name, action, record);
+    }
+
+    /** @return aux の元の動きの長押しで、KEY_SELECT を押したままにしている間なら true */
+    bool holding() const { return hold_.holding(); }
+
+    /**
+     * 押したままの間に gpio-keys から読んだキーのイベントを伝える（本物の aux を離したらやめる）。
+     * @param code キーコード
+     * @param value 0 なら離す、1 なら押す、2 ならオートリピート
+     */
+    void onHoldKey(unsigned code, int value) {
+        const AuxHoldEnd end = hold_.onKey(code, value);
+        if (end != AuxHoldEnd::None) endHold(end);
+    }
+
+    /**
+     * 押したままの上限の時間と、SteamVR のつながりを確かめる。
+     * @param now 今の時刻（ms、単調増加）
+     */
+    void tickHold(int64_t now) {
+        const AuxHoldEnd end = hold_.onTick(now, vr_.connected());
+        if (end != AuxHoldEnd::None) endHold(end);
+    }
+
+    /** @return 次に tickHold() を呼ぶ時刻（ms、単調増加。押したままでなければ -1） */
+    int64_t nextHoldDeadlineMs() const { return hold_.nextDeadlineMs(); }
+
+    /**
+     * 押したままをやめる（KEY_SELECT を離して 656 に置き直す）。押したままでなければ何もしない。
+     * 置き直せなかったときは keymap_guard::takeRemapLost() で、メインループが置き換えをやり直す。
+     * @param why やめる理由
+     */
+    void endHold(AuxHoldEnd why) {
+        if (!hold_.holding() && !keymap_guard::holding()) return;
+        hold_.clear();
+        std::string message;
+        const bool ok = keymap_guard::endHold(why == AuxHoldEnd::Released, message);
+        std::fprintf(stderr, "[長押し] aux の押したままをやめます（%s）: %s%s\n", auxHoldEndText(why), message.c_str(),
+                     ok ? "" : "（失敗）");
     }
 
     /**
@@ -665,10 +839,16 @@ public:
      */
     void handleTap(const TapResult& result) {
         if (result.taps == 0) return;
+        if (mode_ == AuxMode::Paused) {
+            // 止めた直後（姿勢を読むのをやめるまでの 0.5 秒ほど）に確定したタップ。止めている間はタップも使わない
+            std::fprintf(stderr, "[タップ] %d 回（ショートカットを止めているので何もしません）\n", result.taps);
+            return;
+        }
         if (!result.fired()) {
             std::fprintf(stderr, "[タップ] %d 回（2 回・3 回でないので何もしません）\n", result.taps);
             return;
         }
+        roomViewRestoreAt_ = -1;  // タップで何かしたら、10 回押しのあとのパススルーの戻しはやめる
         PressRecord record;
         record.at = static_cast<long long>(std::time(nullptr));
         record.kind = PressRecord::Kind::Tap;
@@ -700,7 +880,19 @@ public:
         }
         // 撮れた・失敗・時間切れのどれでも、ミュート中ならすぐ出し直す
         if (shotFinished) updateBadge();
-        for (const FinishedAction& done : worker_.takeFinished()) finish(done.label, done.record, done.outcome);
+        for (const FinishedAction& done : worker_.takeFinished()) {
+            if (done.record.kind == PressRecord::Kind::None) {
+                // 10 回押しのあとのパススルーの戻し（押し方の結果ではないので、ログと状態ファイルだけ）
+                std::fprintf(stderr, "[パススルー] %s: %s\n", done.label.c_str(), done.outcome.detail.c_str());
+                if (done.outcome.ok) {
+                    status_.roomView = done.outcome.value == "on" ? 1 : 0;
+                    vr_.rememberRoomView(done.outcome.value == "on");
+                    writeStatus();
+                }
+                continue;
+            }
+            finish(done.label, done.record, done.outcome);
+        }
     }
 
     /**
@@ -720,27 +912,21 @@ public:
                 writeStatus();
             }
         }
-        const bool needFast = (config_.muteBadge && (status_.active || handedBack_)) || panelRunning_;
+        const bool needFast = (config_.muteBadge && mode_ != AuxMode::Original) || panelRunning_;
         mic_.setIntervalMs(needFast ? kMicFastMs : kMicSlowMs);
     }
 
     /** 明るさ・パススルーを SteamVR から読む。 */
     void sampleVr() {
         int brightness = -1;
-        int roomView = -1;
         if (vr_.connected()) {
             float gain = 0.0f;
             std::string error;
             if (vr_.getFloat("steamvr", "analogGain", gain, error)) {
                 brightness = static_cast<int>(std::lround(brightnessGainToPercent(gain)));
             }
-            bool known = false;
-            if (vr_.sceneProcessId() != 0 && vr_.knownRoomView(known)) {
-                roomView = known ? 1 : 0;
-            } else if (vr_.getBool("camera", "enableConstructRoomView", known, error)) {
-                roomView = known ? 1 : 0;
-            }
         }
+        const int roomView = readRoomView();
         if (brightness != status_.brightnessPercent || roomView != status_.roomView ||
             vr_.connected() != status_.vrConnected) {
             status_.brightnessPercent = brightness;
@@ -798,6 +984,47 @@ public:
     }
 
 private:
+    /**
+     * パススルー（room view）の今の状態を SteamVR から読む。アプリ（ゲーム）が動いていればイベントで覚えた状態、
+     * そうでなければ設定 camera/enableConstructRoomView（パススルーの切り替えのアクションと同じ読み方）。
+     * @return 1（オン）/ 0（オフ）/ -1（つながっていない・読めない）
+     */
+    int readRoomView() {
+        if (!vr_.connected()) return -1;
+        bool shown = false;
+        if (vr_.sceneProcessId() != 0 && vr_.knownRoomView(shown)) return shown ? 1 : 0;
+        std::string error;
+        if (vr_.getBool("camera", "enableConstructRoomView", shown, error)) return shown ? 1 : 0;
+        return -1;
+    }
+
+    /**
+     * 長押しに割り当てた aux の元の動きを、離すまで押したままにし始める（結果は音・状態ファイルに出す）。
+     * 本物の aux がもう離されていたら、今までどおり 1 回押す（クリック）ことにして false を返す。
+     * @param name ログ用の押し方の名前（"長押し"）
+     * @param record 押し方（種類・時刻を入れたもの）
+     * @return 押したままにし始めた・始められなかった（結果を出した）なら true。1 回押しにするなら false
+     */
+    bool startHold(const std::string& name, PressRecord record) {
+        record.action = ActionType::OriginalAux;
+        const std::string label = name + " → " + actionTypeName(ActionType::OriginalAux);
+        bool notPressed = false;
+        std::string message;
+        const bool started = keymap_guard::beginHold(notPressed, message);
+        if (notPressed) {
+            std::fprintf(stderr, "[押し方] %s: %s。1 回押しにします\n", label.c_str(), message.c_str());
+            return false;
+        }
+        std::fprintf(stderr, "[押し方] %s（離すまで押したまま）\n", label.c_str());
+        if (started) hold_.start(nowMs(), vr_.connected());
+        ActionOutcome outcome;
+        outcome.ok = started;
+        if (!started) outcome.reason = "failed";
+        outcome.detail = "aux の元の動き（長押し）: " + message;
+        finish(label, record, outcome);
+        return true;
+    }
+
     /**
      * 押し方・タップに割り当てたアクションを動かす（結果は音・視界の表示・状態ファイルに出す）。
      * @param tag ログの見出し（"押し方" / "タップ"）
@@ -881,7 +1108,7 @@ private:
     /** ミュート中の表示を、今の状態に合わせて出す・消す。 */
     void updateBadge() {
         // スクリーンショットを撮っている間（頼む前から結果が来るまで）は出さない
-        const bool want = config_.muteBadge && (status_.active || handedBack_) && status_.micMuted == 1 && vr_.connected() &&
+        const bool want = config_.muteBadge && mode_ != AuxMode::Original && status_.micMuted == 1 && vr_.connected() &&
                           pendingShots_.empty() && !takingScreenshot_;
         const int language = static_cast<int>(config_.language);
         if (want == badgeShown_ && (!want || language == badgeLanguage_)) return;
@@ -898,6 +1125,7 @@ private:
 
     Config config_;
     PressDetector detector_;
+    AuxHoldTracker hold_;  ///< aux の元の動きの長押し（押したまま）の様子
     TapDetector tap_;  ///< ヘッドセットのタップの判定
     FontSet fonts_;
     HudRenderer hud_;
@@ -917,7 +1145,11 @@ private:
     Status status_;
     unsigned micGeneration_ = 0;
     bool panelRunning_ = false;
-    bool handedBack_ = false;      ///< カーソルの間なので aux を SteamVR に返している
+    AuxMode mode_ = AuxMode::Original;  ///< aux の扱い（押し方をどのキーコードで数えて、どう使うか）
+    bool pauseToggleRequested_ = false;  ///< 10 回押しで止める・戻すが確定した（メインループが takePauseToggle() で受け取る）
+    int roomViewBefore_ = -1;            ///< SteamVR に返している間の、一連の押し方の前のパススルー（1 / 0 / -1）
+    int roomViewRestoreTo_ = -1;         ///< 10 回押しのあとに戻すパススルー（1 / 0）
+    int64_t roomViewRestoreAt_ = -1;     ///< パススルーを戻すか確かめる時刻（ms、単調増加。予定がなければ -1）
     bool lastRawPointer_ = false;  ///< 前に読んだカーソルの判定（ログ用）
     bool takingScreenshot_ = false;  ///< スクリーンショットを頼んでいる最中（ミュート中の表示を出さない）
     bool badgeShown_ = false;
@@ -927,7 +1159,8 @@ private:
 };
 
 /**
- * evdev から読めるだけ読んで、aux（656）の押し・離しを判定に渡す。
+ * evdev から読めるだけ読んで、aux の押し・離しを判定に渡す（置き換えている間は 656、SteamVR に返している間は 353。
+ * Daemon::pressCode()）。
  * @param fd gpio-keys
  * @param monotonicEvents イベントの時刻が CLOCK_MONOTONIC なら true（違えば読んだ時刻を使う）
  * @param daemon 常駐の中身
@@ -958,12 +1191,15 @@ bool readKeyEvents(int fd, bool monotonicEvents, Daemon& daemon) {
                 }
                 continue;
             }
-            if (dropping || event.type != EV_KEY || event.code != kAuxStandInCode) continue;
+            // aux の元の動きの長押しで押したままの間は、本物の aux の離しが KEY_SELECT（353）で来る。取りこぼしの後でも見る
+            if (event.type == EV_KEY && daemon.holding()) daemon.onHoldKey(event.code, event.value);
+            const unsigned pressCode = daemon.pressCode();
+            if (dropping || event.type != EV_KEY || pressCode == 0 || event.code != pressCode) continue;
             if (event.value != 0 && event.value != 1) continue;  // 2 はオートリピート
             const int64_t at = monotonicEvents ? static_cast<int64_t>(event.input_event_sec) * 1000 +
                                                      static_cast<int64_t>(event.input_event_usec) / 1000
                                                : nowMs();
-            daemon.handlePress(daemon.detector().onKey(event.value == 1, at));
+            daemon.onAuxKey(event.value == 1, at);
         }
     }
 }
@@ -1022,40 +1258,67 @@ int runDaemon(const Options& options) {
 
     Daemon daemon(initialConfig, wakePipe[1]);
     // 置き換えるのは、run_in_background か、設定パネルが動いているとき。
-    // ただし original_aux_on_head_pointer なら、カーソルで操作している間は置き換えない（SteamVR に返す）
+    // ただし 10 回押しで止めている間と、original_aux_on_head_pointer でカーソルで操作している間は置き換えない（SteamVR に返す）
     bool active = false;       // aux を置き換えている
     bool handedBack = false;   // カーソルの間なので SteamVR に返している
     bool headPointer = false;  // カーソルで操作している（落ち着いた状態）
+    bool paused = false;       // 10 回押しで止めている（本体が終わるまで覚える。設定ファイルには書かない）
+    AuxMode current = AuxMode::Original;  // 今の扱い
     bool panelRunning = runningPid(kPanelName) > 0;
     daemon.setPanelRunning(panelRunning);
     /**
-     * 置き換える・戻すを、設定・パネルの有無・カーソルの状態に合わせる。
+     * 置き換える・戻すを、設定・パネルの有無・止めているか・カーソルの状態に合わせる。
+     * @param pauseToggled 10 回押しで止める・戻すを切り替えたところなら true（扱いが同じでも、お知らせと音を出す）
      * @return 失敗したら false
      */
-    const auto applyActive = [&]() {
+    const auto applyActive = [&](bool pauseToggled = false) {
         const AuxMode mode = decideAuxMode(daemon.config().runInBackground || panelRunning,
-                                           daemon.config().originalAuxOnHeadPointer, headPointer);
+                                           daemon.config().originalAuxOnHeadPointer, headPointer, paused);
         const bool want = mode == AuxMode::Shortcuts;
         const bool wantHandedBack = mode == AuxMode::HandedBack;
-        if (want == active && wantHandedBack == handedBack) return true;
+        if (want == active && mode == current && !pauseToggled) return true;
         if (want != active) {
+            // 長押しの押したままを先にやめる（戻すときは restore() も離すが、様子をそろえる）
+            daemon.endHold(AuxHoldEnd::ModeChanged);
             std::string result;
             const bool ok = want ? keymap_guard::activate(result) : keymap_guard::deactivate(result);
             std::fprintf(stderr, "[対応表] %s: %s\n",
-                         want             ? "aux を置き換えます"
-                         : wantHandedBack ? "aux を元の動きに戻します（ヘッドセットのカーソルで操作している間）"
-                                          : "aux を元の動きに戻します（パネルを閉じたら戻す設定）",
+                         want                       ? "aux を置き換えます"
+                         : mode == AuxMode::Paused ? "aux を元の動きに戻します（10 回押しでショートカットを止めた）"
+                         : wantHandedBack           ? "aux を元の動きに戻します（ヘッドセットのカーソルで操作している間）"
+                                                    : "aux を元の動きに戻します（パネルを閉じたら戻す設定）",
                          result.c_str());
             if (!ok) return false;
         }
-        // お知らせは、カーソルのために返したときと、返していたのをショートカットに戻したときだけ。
-        // 対応表を実際に変えたときに限る（返している間にパネルを閉じて元の動きのままになったとき・
-        // その状態でパネルを開き直して返している状態に戻ったときは、aux の動きが変わらないので出さない）
-        const bool notify = want != active && wantHandedBack != handedBack && (wantHandedBack || want);
+        // お知らせは、10 回押しで止めた・戻したときと、カーソルのために返したとき・返していたのをショートカットに戻したとき。
+        // カーソルの方は、対応表を実際に変えたときに限る（返している間にパネルを閉じて元の動きのままになったとき・
+        // その状態でパネルを開き直して返している状態に戻ったときは、aux の動きが変わらないので出さない。
+        // 止めている間は want が false なので、止めた・戻したときにカーソルの方のお知らせは重ならない）
+        AuxNotice notice = AuxNotice::None;
+        if (pauseToggled) {
+            notice = paused ? AuxNotice::Paused : AuxNotice::Resumed;
+        } else if (want != active && wantHandedBack != handedBack && (wantHandedBack || want)) {
+            notice = wantHandedBack ? AuxNotice::HandBack : AuxNotice::ShortcutsBack;
+        }
         active = want;
         handedBack = wantHandedBack;
-        daemon.setAuxState(active, handedBack, notify);
+        current = mode;
+        daemon.setAuxState(mode, paused, notice);
         return true;
+    };
+    /**
+     * 10 回押しの確定を受け取って、止める・戻すを切り替える（押し方を数えたあとに呼ぶ）。
+     * @return 失敗したら false
+     */
+    const auto applyPauseToggle = [&]() {
+        if (!daemon.takePauseToggle()) return true;
+        if (current == AuxMode::Original) {
+            // 数えている間にパネルが閉じて、ショートカットを使わなくなった
+            std::fprintf(stderr, "[押し方] ショートカットを使っていないので、止める・戻すは切り替えません\n");
+            return true;
+        }
+        paused = !paused;
+        return applyActive(true);
     };
     if (!daemon.config().runInBackground && !panelRunning) {
         // 前回の置き換えが残っていれば戻してから待つ
@@ -1126,7 +1389,10 @@ int runDaemon(const Options& options) {
         }
         if (vr.connected() && now >= nextVrPoll) {
             vr.pollEvents();
-            if (vr.quitRequested()) break;
+            if (vr.quitRequested()) {
+                daemon.endHold(AuxHoldEnd::VrLost);
+                break;
+            }
             nextVrPoll = now + (daemon.waitingForScreenshot() ? kVrShotPollMs : kVrPollMs);
         }
         if (now >= nextConfigCheck) {
@@ -1194,6 +1460,12 @@ int runDaemon(const Options& options) {
         daemon.collectFinished();
         daemon.pollMic();
         daemon.handlePress(daemon.detector().onTick(now));
+        if (!applyPauseToggle()) {
+            exitCode = 1;
+            break;
+        }
+        daemon.tickRoomViewRestore(now);
+        daemon.tickHold(now);
         daemon.tickHud(static_cast<double>(now) / 1000.0);
 
         // 次に起きる時刻まで、入力・知らせ・止める知らせを待つ
@@ -1202,6 +1474,10 @@ int runDaemon(const Options& options) {
         if (!options.noVr) wakeAt = std::min(wakeAt, vr.connected() ? std::min(nextVrPoll, nextPointer) : nextVrTry);
         const int64_t deadline = daemon.detector().nextDeadlineMs();
         if (deadline >= 0) wakeAt = std::min(wakeAt, deadline);
+        const int64_t holdAt = daemon.nextHoldDeadlineMs();
+        if (holdAt >= 0) wakeAt = std::min(wakeAt, holdAt);
+        const int64_t restoreAt = daemon.nextRoomViewRestoreMs();
+        if (restoreAt >= 0) wakeAt = std::min(wakeAt, restoreAt);
         const int64_t hudAt = daemon.nextHudTickMs();
         if (hudAt >= 0) wakeAt = std::min(wakeAt, hudAt);
         if (tapPolling) wakeAt = std::min(wakeAt, nextTapSample);
@@ -1223,6 +1499,11 @@ int runDaemon(const Options& options) {
                 exitCode = 1;
                 break;
             }
+            // 遅れて届いた押しで 10 回押しが確定していれば、すぐ切り替える（ふつうは次の周の締め切りで確定する）
+            if (!applyPauseToggle()) {
+                exitCode = 1;
+                break;
+            }
         }
     }
     if (gStopSignal) {
@@ -1230,7 +1511,8 @@ int runDaemon(const Options& options) {
                      strsignal(gStopSignal), gStopSignal == SIGUSR2 ? "（設定パネルの「終了」）" : "");
     }
 
-    // 何より先に対応表を戻す（後の片付けで止まっても、aux が効かないままにならないように）
+    // 何より先に、長押しの押したままをやめて対応表を戻す（後の片付けで止まっても、aux が効かないままにならないように）
+    daemon.endHold(AuxHoldEnd::Shutdown);
     const int restored = keymap_guard::restore();
     std::fprintf(stderr, "[対応表] %d 項目を戻しました: %s\n", restored, formatKeymap(readKeymap(fd)).c_str());
     daemon.shutdown();

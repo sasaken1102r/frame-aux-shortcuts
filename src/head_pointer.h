@@ -1,7 +1,9 @@
 // SteamVR がヘッドセットのカーソル（画面の真ん中の点。頭の向きで動かし、aux でクリックする）で操作しているかの判定と、
-// aux を置き換えるか・SteamVR に返すかの決め方（設定 original_aux_on_head_pointer）。
+// aux を置き換えるか・SteamVR に返すかの決め方（設定 original_aux_on_head_pointer と、10 回押しで止めている間）。
 // OpenVR は使わず、読んだ値と時刻を引数で受け取るだけなので、実機無しで試せる。値を読むのは vr_client.h。
 #pragma once
+
+#include "press_detector.h"
 
 #include <cstdint>
 
@@ -29,16 +31,45 @@ enum class AuxMode {
     Original,    ///< 置き換えない（パネルを閉じたら戻す設定で、パネルが動いていない）
     Shortcuts,   ///< 置き換えて、押し方をショートカットに使う
     HandedBack,  ///< カーソルの間なので、置き換えをやめて SteamVR に返している
+    Paused,      ///< 10 回押しで止めているので、置き換えをやめて SteamVR に返している（もう一度 10 回押すまで）
 };
 
 /**
- * aux をどう扱うかを決める。
+ * aux をどう扱うかを決める。強いのは Original（ショートカットを使わない）→ Paused → HandedBack → Shortcuts の順。
+ * 止めている間は、コントローラーがつながっても・外れても止めたまま。戻すと、そのときのカーソルの状態で決める。
  * @param shortcutsOn ショートカットを使う（run_in_background か、設定パネルが動いている）
  * @param handBackOption 設定 original_aux_on_head_pointer
  * @param headPointer カーソルの状態（HeadPointerTracker で落ち着いたもの）
+ * @param paused 10 回押しで止めている（本体が動いている間だけ覚える。設定ファイルには書かない）
  * @return 扱い
  */
-AuxMode decideAuxMode(bool shortcutsOn, bool handBackOption, bool headPointer);
+AuxMode decideAuxMode(bool shortcutsOn, bool handBackOption, bool headPointer, bool paused);
+
+/**
+ * その扱いのとき、押し方を数える gpio-keys のキーコード。置き換えている間は 656、SteamVR に返している間
+ * （カーソルの間・止めている間）は元の 353（10 回押しで止める・戻すだけを数える。evdev は grab しないので、
+ * 押しは SteamVR にもそのまま届く）。ショートカットを使わない間は数えない。
+ * @param mode 扱い
+ * @return キーコード。数えないなら 0
+ */
+unsigned auxPressCode(AuxMode mode);
+
+/** 確定した押し方をどう使うか。 */
+enum class PressUse {
+    Ignore,       ///< 何もしない（SteamVR に返している間の 1〜5 回押し・長押しなど。押しは SteamVR が受け取っている）
+    Shortcut,     ///< 割り当てたアクションを動かす（6〜9 回・11 回以上は、今までどおりログと状態ファイルだけ）
+    TogglePause,  ///< ショートカットを止める・戻す
+};
+
+/**
+ * 確定した押し方をどう使うかを決める。10 回押しは、置き換えている間・カーソルの間・止めている間のどれでも、止める・戻すにする
+ * （カーソルの間に止めておけば、コントローラーがつながってもショートカットにしない）。それ以外の押し方は、置き換えている間だけ使う
+ * （止めている間は、長押しの aux の元の動き（押したまま）も始めない）。
+ * @param mode 押し方を数えていた間の扱い
+ * @param result 確定した押し方
+ * @return 使い方
+ */
+PressUse pressUseFor(AuxMode mode, const PressResult& result);
 
 /** HeadPointerTracker の待つ時間（ms）。 */
 struct HeadPointerParams {

@@ -42,6 +42,15 @@ std::string formatKeymap(const std::vector<std::pair<unsigned, unsigned>>& keyma
 int swapKeycode(int fd, unsigned from, unsigned to);
 
 /**
+ * KEY_SELECT（353）がカーネルで押されたままになっていれば、離しを書く（--restore 用。本体が落ちたときに、
+ * aux の元の動きの長押しで押したままにしていた KEY_SELECT を残さない）。本物の aux を押している最中なら、その押しも離れる。
+ * 対応表を 353 に戻してから呼ぶ（656 のままだと、デバイスが KEY_SELECT を持っていないので書いても捨てられる）。
+ * @param fd 開いたデバイス（書ける）
+ * @return 離したら 1、押されていなければ 0、読めない・書けなければ -1
+ */
+int releaseStuckOriginal(int fd);
+
+/**
  * 常駐中に対応表を守る役。置き換えを覚えておき、終わるとき・落ちるときに必ず元に戻す。
  * 致命的なシグナル（SIGSEGV・SIGABRT など）のハンドラーもここで入れる。
  */
@@ -81,6 +90,7 @@ int remap(const std::string& devicePath, std::string& message);
 
 /**
  * 656 → 353 に戻す。何度呼んでもよい。致命的なシグナルのハンドラーからも呼ばれる。
+ * aux の元の動きの長押し（beginHold()）で KEY_SELECT を押したままにしていれば、先に離す。
  * @return 戻した項目の数。置き換えていなければ 0、失敗したら -1
  */
 int restore();
@@ -90,12 +100,39 @@ int restore();
  * 置き換え中（656）は、デバイスが KEY_SELECT を持っていないので書いても捨てられる。そのため、その間だけ 656 → 353 に戻して書き、
  * 書けても書けなくても 353 → 656 に置き直す（約 80 ms。その間に本物の aux を押すと SteamVR に行く）。
  * 置き換えていなければ、書くだけ。書いた KEY_SELECT は、本体の押し方の読み取り（656 だけを数える）には入らない。
+ * 長押しで押したままにしている間（beginHold()）は、押したままを切らないよう書かずに失敗にする。
  * attach() していないプロセス（--test-action）では、置き換えの持ち主ではないので、置き換え中なら書かずに失敗にする。
  * メインスレッドから呼ぶ（activate()・deactivate() と同じスレッド）。
  * @param message 結果の説明（ログ用）
  * @return 書けて、置き換えも元どおりなら true
  */
 bool pressOriginal(std::string& message);
+
+/**
+ * aux の元の動きの長押し: 本物の aux が押されたままなら、656 → 353 に戻して KEY_SELECT の押しを gpio-keys に書き、
+ * 離すまで SteamVR に「押したまま」を見せる（ドラッグ・スクロールに使う）。
+ * 656 が対応表から消えるとき、押されていた 656 の離しはカーネルが自分で出す（本体の押し方の読み取りには、長押しの後の離しとして届く）。
+ * 押したままの間は対応表が 353 なので、本物の aux を離すと、カーネルが KEY_SELECT の離しをそのまま SteamVR に届ける。
+ * それを読んだら endHold(true, …) を呼ぶ。置き換えの持ち主（attach したプロセス）が、置き換え中（656）に、メインスレッドから呼ぶ。
+ * @param notPressed 本物の aux がもう離されていたら true（このときは何も書かない。呼び出し側で 1 回押しにする）
+ * @param message 結果の説明（ログ用）
+ * @return 押したままにし始めたら true
+ */
+bool beginHold(bool& notPressed, std::string& message);
+
+/**
+ * aux の元の動きの長押しをやめる: KEY_SELECT の離しを書き（本物の aux を離したときは、カーネルが届け済みなので書かない）、
+ * 353 → 656 に置き直す。置き直すときに 353 がまだ押されたままなら、離しはカーネルが出す（離しを書けなかったときの保険）。
+ * 置き直せなければ takeRemapLost() で知らせる。押したままでなければ何もしない。メインスレッドから呼ぶ。
+ * 置き換えをやめる（deactivate()・restore()）ときは、こちらを呼ばなくても restore() が離す。
+ * @param released 本物の aux を離した（KEY_SELECT の離しを読んだ）なら true
+ * @param message 結果の説明（ログ用）
+ * @return 離して、置き換えも元どおりなら true
+ */
+bool endHold(bool released, std::string& message);
+
+/** @return aux の元の動きの長押しで、KEY_SELECT を押したままにしている間なら true */
+bool holding();
 
 /**
  * pressOriginal() で置き直せなかったか（aux が SteamVR に届くままかもしれない）。返したら忘れる。

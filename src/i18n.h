@@ -38,6 +38,7 @@ struct UiText {
     const char* statusRunning;    ///< 動作中
     const char* statusStandby;    ///< 待機中（本体は動いているが aux を置き換えていない）
     const char* statusHandedBack; ///< 従来の aux（コントローラーが無いので aux を SteamVR に返している）
+    const char* statusPaused;     ///< 一時停止中（10 回押しでショートカットを止めている）
     const char* statusStopped;    ///< 止まっています（本体が動いていない）
     const char* tabAssign;
     const char* tabBrightness;
@@ -48,6 +49,7 @@ struct UiText {
     const char* footerSaved;      ///< 押すとすぐ反映され、設定ファイルに保存されます。
     const char* footerBgOn;       ///< パネルを閉じても動き続ける旨
     const char* footerBgOff;      ///< パネルを閉じると元の動きに戻る旨
+    const char* footerPauseHint;  ///< 割り当てタブの下の 1 行: 10 回押しで止める・戻す
     const char* on;
     const char* off;
     // ---- アクションの名前 ----
@@ -84,6 +86,7 @@ struct UiText {
     const char* stPerfUnknown;
     const char* stDash;
     const char* stOriginal;        ///< aux の元の動きのカードの 2 行目
+    const char* stOriginalHold;    ///< 長押しに割り当てた aux の元の動きのカードの 2 行目（離すまで押したまま）
     const char* stRecenter;        ///< 視点のリセットのカードの 2 行目（今向いている方を正面にします）
     const char* stMedia;           ///< 音楽の操作のカードの 2 行目（Chrome などで流している音楽）
     const char* stEyeRecenter;     ///< 目の正面合わせのカードの 2 行目（目の正面だけ合わせ直します）
@@ -141,7 +144,8 @@ struct UiText {
     const char* pressFirst;           ///< 1 回目（回数の区切りの図）
     const char* pressGapBox;          ///< この間に押すと 2 回目
     const char* pressGapChip;         ///< 押さなければ、ここで「1 回押し」に決まる
-    const char* pressNote;
+    const char* pressNote;        ///< 6〜9 回・11 回以上は何もしない
+    const char* pressPauseNote;   ///< 10 回押すとショートカットを止める・戻す
     // ---- コマンドタブ ----
     const char* cmdHeading;
     const char* cmdHint;
@@ -345,6 +349,11 @@ struct UiText {
     const char* hudHandBack;          ///< aux を元の動きに戻しました
     const char* hudHandBackSub;       ///< 頭のカーソルで操作する間
     const char* hudShortcutsBack;     ///< aux のショートカットに戻しました
+    // ---- 視界の表示（10 回押しでショートカットを止めた・戻した） ----
+    const char* hudPaused;            ///< aux のショートカットを止めました
+    const char* hudPausedSub;         ///< もう一度 10 回押すと戻ります
+    const char* hudResumed;           ///< aux のショートカットに戻しました
+    const char* hudResumedHandBackSub;///< コントローラーが接続されるまでは従来の aux
 };
 
 /**

@@ -144,6 +144,7 @@ struct PanelView {
         Running,  ///< 動いていて、aux を置き換えている
         Standby,  ///< 動いているが、aux は元の動き（パネルを閉じたら戻す設定で、パネルがまだ見えていない間など）
         HandedBack,  ///< 動いているが、コントローラーが無いので aux を SteamVR に返している
+        Paused,   ///< 動いているが、10 回押しでショートカットを止めている（aux は SteamVR に返している）
         Stopped,  ///< 動いていない
     };
     Daemon daemon = Daemon::Stopped;

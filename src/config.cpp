@@ -451,12 +451,16 @@ bool parseConfigText(const std::string& text, Config& out, std::vector<std::stri
                      "screenshot_dir", "screenshot_to_steam", "run_in_background", "original_aux_on_head_pointer", "language",
                      "update_check", "commands", "command_order", "actions"},
                     "", warnings);
+    int fileVersion = 0;  // version が無い・数値でないファイルは古い形として扱う
     if (const JsonValue* version = root.get("version")) {
         if (!version->isNumber()) {
             warnings.push_back("version は数値で書いてください");
-        } else if (version->number > kConfigVersion) {
-            warnings.push_back("version " + std::to_string(static_cast<int>(version->number)) +
-                               " はこの版より新しい形です。分かる項目だけ読みます");
+        } else {
+            fileVersion = static_cast<int>(version->number);
+            if (version->number > kConfigVersion) {
+                warnings.push_back("version " + std::to_string(fileVersion) +
+                                   " はこの版より新しい形です。分かる項目だけ読みます");
+            }
         }
     }
     readInt(root, "long_press_ms", kMinLongPressMs, kMaxLongPressMs, config.longPressMs, warnings);
@@ -497,6 +501,12 @@ bool parseConfigText(const std::string& text, Config& out, std::vector<std::stri
     readBool(root, "screenshot_to_steam", config.screenshotToSteam, warnings);
     readBool(root, "run_in_background", config.runInBackground, warnings);
     readBool(root, "original_aux_on_head_pointer", config.originalAuxOnHeadPointer, warnings);
+    if (fileVersion < kHeadPointerDefaultOnVersion && !config.originalAuxOnHeadPointer) {
+        // version 3 までは既定がオフで、設定パネルの保存はこの項目も書いていたので、false は選んだ値とは限らない。
+        // 一度だけオンにする（version 4 のファイルに書いた値はそのまま使う）
+        config.originalAuxOnHeadPointer = true;
+        warnings.push_back("original_aux_on_head_pointer を既定のオンにしました（version 3 まで）。オフにするには version を 4 にしてください");
+    }
     readBool(root, "update_check", config.updateCheck, warnings);
     if (const JsonValue* language = root.get("language")) {
         if (!language->isString() || !parseLanguage(language->text, config.language)) {

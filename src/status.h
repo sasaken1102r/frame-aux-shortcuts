@@ -20,7 +20,7 @@ struct PressRecord {
         None,     ///< まだ押していない
         Count,    ///< 1〜5 回押し
         Long,     ///< 長押し
-        TooMany,  ///< 6 回以上（何もしない）
+        TooMany,  ///< 6〜9 回・11 回以上（何もしない。10 回押しは止める・戻すなので、ここには入れない）
         Tap,      ///< ヘッドセットの 2 回・3 回タップ（count に回数）
     };
     Kind kind = Kind::None;
@@ -46,6 +46,7 @@ struct Status {
     int pid = 0;                ///< 本体の PID
     bool active = false;        ///< aux を置き換えている（ショートカットが効く）
     bool handedBack = false;    ///< コントローラーが無いので aux を SteamVR に返している（original_aux_on_head_pointer）
+    bool paused = false;        ///< 10 回押しでショートカットを止めている（aux は SteamVR に返している。本体が終わるまで）
     bool vrConnected = false;   ///< SteamVR につながっている
     PressRecord lastPress;
     int micMuted = -1;          ///< マイクのミュート（1 / 0 / -1）

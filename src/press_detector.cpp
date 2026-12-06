@@ -12,7 +12,9 @@ PressResult PressDetector::onTick(int64_t nowMs) {
         return result;
     }
     if (count_ > 0 && nowMs - upAtMs_ >= params_.multiPressGapMs) {
-        result.kind = count_ > params_.maxCount ? PressResult::Kind::TooMany : PressResult::Kind::Count;
+        result.kind = count_ <= params_.maxCount                                  ? PressResult::Kind::Count
+                      : params_.toggleCount > 0 && count_ == params_.toggleCount ? PressResult::Kind::Toggle
+                                                                                  : PressResult::Kind::TooMany;
         result.count = count_;
         count_ = 0;
     }
@@ -44,6 +46,11 @@ int64_t PressDetector::nextDeadlineMs() const {
     if (pressed_) return longFired_ ? -1 : downAtMs_ + params_.longPressMs;
     if (count_ > 0) return upAtMs_ + params_.multiPressGapMs;
     return -1;
+}
+
+bool PressDetector::isFirstPress(int64_t nowMs) const {
+    if (pressed_) return false;
+    return count_ == 0 || nowMs - upAtMs_ >= params_.multiPressGapMs;
 }
 
 void PressDetector::reset() {

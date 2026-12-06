@@ -74,6 +74,9 @@ for lang in ja en; do
     shot "panel-$lang-assign-perf-missing" --language "$lang" --tab assign --slot 4 --preview-perf missing
     shot "panel-$lang-assign-unmuted" --language "$lang" --tab assign --preview-unmuted --slot 3
     shot "panel-$lang-assign-daemon-stopped" --language "$lang" --tab assign --preview-daemon stopped
+    # 見出しの状態のピル: 従来の aux（コントローラーが無いので返している）・一時停止中（10 回押しで止めている）
+    shot "panel-$lang-assign-daemon-handedback" --language "$lang" --tab assign --preview-daemon handedback
+    shot "panel-$lang-assign-daemon-paused" --language "$lang" --tab assign --preview-daemon paused
     # 割り当て: ヘッドセットのタップ（見本の割り当て・さっき 2 回タップ。2 回タップのカードを選ぶ・コマンドの側も）
     shot "panel-$lang-assign-taps" --language "$lang" --tab assign --preview-taps --slot 6
     shot "panel-$lang-assign-taps-tap3" --language "$lang" --tab assign --preview-taps --slot 7 --preview-commands 3

@@ -205,3 +205,22 @@ HudToast makeHandBackToast(bool handedBack, Language language) {
     }
     return out;
 }
+
+HudToast makePauseToast(bool paused, bool handedBack, Language language) {
+    const UiText& t = uiText(language);
+    HudToast out;
+    if (paused) {
+        // 灰色の一時停止（2 本の棒）。2 行目は戻し方（止めている間はパネルの見出しにしか出ないので、ここで伝える）
+        out.icon = Icon::Pause;
+        out.tone = HudToast::Tone::Neutral;
+        out.title = t.hudPaused;
+        out.sub = t.hudPausedSub;
+    } else {
+        out.icon = Icon::Play;
+        out.tone = HudToast::Tone::Accent;
+        out.title = t.hudResumed;
+        // コントローラーが無い間は aux がまだ元の動きなので、そのことを書く
+        if (handedBack) out.sub = t.hudResumedHandBackSub;
+    }
+    return out;
+}

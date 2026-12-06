@@ -39,6 +39,11 @@ const ActionSpec& actionSpec(ActionType type);
 
 /** 回数押しの最大（これを超えたら無視する）。 */
 constexpr int kMaxPressCount = 5;
+/**
+ * aux のショートカットを止める・戻す回数（ちょうどこの回数だけ。6〜9 回・11 回以上は何もしない）。設定では変えない。
+ * 止めている間は aux が元の動きなので、SteamVR にも同じ回数届く（README に書いた）。
+ */
+constexpr int kPauseToggleCount = 10;
 /** 長押しの番号。 */
 constexpr int kLongPressSlot = kMaxPressCount;
 /** ヘッドセットの 2 回タップの番号。 */
@@ -64,8 +69,14 @@ constexpr bool isTapSlot(int slot) {
     return slot == kTap2Slot || slot == kTap3Slot;
 }
 
-/** 設定ファイルの形の版（3 からコマンドは commands に登録して id で割り当てる）。 */
-constexpr int kConfigVersion = 3;
+/**
+ * 設定ファイルの形の版（3 からコマンドは commands に登録して id で割り当てる。
+ * 4 から original_aux_on_head_pointer の既定がオン。version 3 までのファイルは、読むときにオンにする）。
+ */
+constexpr int kConfigVersion = 4;
+
+/** original_aux_on_head_pointer の既定をオンにした版。これより古いファイルに書かれた値は使わずオンにする。 */
+constexpr int kHeadPointerDefaultOnVersion = 4;
 
 /**
  * 明るさの段の数と範囲（スライダーの %）。上は SteamVR の設定画面と同じ 125%。
@@ -115,7 +126,7 @@ struct Config {
     bool screenshotToSteam = true;  ///< 撮れたスクリーンショットを Steam のライブラリにも入れる（SubmitScreenshot）
     bool runInBackground = true;  ///< 設定パネルを閉じても aux を置き換えたままにする（false なら元の動きに戻す）
     /** SteamVR がヘッドセットのカーソルで操作している間（コントローラーが無い間）は、置き換えをやめて aux を SteamVR に返す */
-    bool originalAuxOnHeadPointer = false;
+    bool originalAuxOnHeadPointer = true;
     Language language = Language::Ja;  ///< 画面の言語（ファイルに無ければシステムの言語）
     bool updateCheck = true;      ///< 設定パネルが新しい版を確かめる
     std::vector<CommandDef> commands;  ///< 登録したコマンド（フォルダのものは入れない）。並びは commandOrder に合わせる

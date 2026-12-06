@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(frame-aux-shortcuts VERSION 0.4.0 LANGUAGES CXX)
+project(frame-aux-shortcuts VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,7 @@ pkg_check_modules(VULKAN REQUIRED IMPORTED_TARGET vulkan)
 pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
 
 # OpenVR も描画も使わない部分（判定・タップの判定・カーソルの判定・設定・状態ファイル・文言・コマンドの実行・OSC の送信・
-# 音楽の操作のアプリの選び方・視点のリセットの判断・目のアクション（frameeyeosc-panel に頼む）など）
+# 音楽の操作のアプリの選び方・視点のリセットの判断・目のアクション（frameeyeosc-panel に頼む）・aux の元の動きの長押しの決め方など）
 add_library(frame-aux-core STATIC
   src/press_detector.cpp
   src/brightness.cpp
@@ -41,6 +41,7 @@ add_library(frame-aux-core STATIC
   src/media.cpp
   src/recenter.cpp
   src/eye_actions.cpp
+  src/aux_hold.cpp
 )
 target_include_directories(frame-aux-core PUBLIC src)
 target_compile_options(frame-aux-core PRIVATE -Wall -Wextra)

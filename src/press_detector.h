@@ -1,4 +1,4 @@
-// aux ボタンの押し方（長押し・1〜5 回押し）の判定。時刻を引数で受け取る純粋なクラスなので、実機無しで試せる。
+// aux ボタンの押し方（長押し・1〜5 回押し・ショートカットを止める・戻す 10 回押し）の判定。時刻を引数で受け取る純粋なクラスなので、実機無しで試せる。
 #pragma once
 
 #include <cstdint>
@@ -9,7 +9,8 @@ struct PressResult {
         None,       ///< まだ確定していない（何もしない）
         LongPress,  ///< 長押し
         Count,      ///< 1〜maxCount 回押し（count に回数）
-        TooMany,    ///< maxCount を超えて押した（何もしない。ログ用に count に回数）
+        Toggle,     ///< ちょうど toggleCount 回押した（ショートカットを止める・戻す。count に回数）
+        TooMany,    ///< maxCount を超えて、toggleCount でもない（何もしない。ログ用に count に回数）
     };
     Kind kind = Kind::None;
     int count = 0;
@@ -22,7 +23,8 @@ struct PressResult {
  * 押し方の判定。
  * - 長押し: 押してから longPressMs たっても離されなければ、その時点で確定。確定後の離しは数えない。
  *   それまでに数えていた回数（押す・離すの途中で長押しになった場合）は捨てる
- * - 回数: 最後に離してから multiPressGapMs たったら確定。maxCount を超えたら TooMany（何もしない）
+ * - 回数: 最後に離してから multiPressGapMs たったら確定。maxCount を超えたら TooMany（何もしない）。
+ *   ただし、ちょうど toggleCount 回なら Toggle（それより多くても少なくても TooMany。数え間違いで切り替えない）
  *
  * 呼び方: キーの押し・離しは onKey()、それ以外のときは nextDeadlineMs() の時刻に onTick() を呼ぶ。
  * どちらも、時刻が過ぎていた締め切りを先に片付けてから処理する。1 回の呼び出しで確定するのは多くても 1 つ。
@@ -34,6 +36,7 @@ public:
         int64_t longPressMs = 600;      ///< 長押しとみなすまでの時間（ms）
         int64_t multiPressGapMs = 350;  ///< 最後に離してから回数を確定するまでの時間（ms）
         int maxCount = 5;               ///< これを超えたら無視する
+        int toggleCount = 10;           ///< ちょうどこの回数なら Toggle（maxCount より大きくする。0 なら使わない）
     };
 
     /** 既定の時間と回数で作る。 */
@@ -77,6 +80,14 @@ public:
 
     /** @return キーが押されたままと見ていれば true */
     bool pressed() const { return pressed_; }
+
+    /**
+     * この時刻に押したら、一連の押し方の最初の押しになるか（数えている途中の回数が無いか、区切りの時間を過ぎているか）。
+     * 押す前の様子を覚えておくのに使う（10 回押しで止める・戻すとき、元の動きの押しで変わったパススルーを戻すため）。
+     * @param nowMs 押した時刻（ms、単調増加）
+     * @return 最初の押しなら true
+     */
+    bool isFirstPress(int64_t nowMs) const;
 
 private:
     Params params_;

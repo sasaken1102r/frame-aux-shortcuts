@@ -63,6 +63,7 @@ UiText makeJapanese() {
     t.statusRunning = "動作中";
     t.statusStandby = "待機中";
     t.statusHandedBack = "従来の aux";
+    t.statusPaused = "一時停止中";
     t.statusStopped = "止まっています";
     t.tabAssign = "割り当て";
     t.tabBrightness = "明るさ";
@@ -73,6 +74,7 @@ UiText makeJapanese() {
     t.footerSaved = "押すとすぐ反映され、設定ファイルに保存されます。";
     t.footerBgOn = "パネルを閉じても、aux ボタンのショートカットは裏で動き続けます";
     t.footerBgOff = "パネルを閉じると、aux ボタンは元の動き（1 回押しでダッシュボード）に戻ります";
+    t.footerPauseHint = "aux を 10 回押すと、ショートカットを止めて元の aux に戻せます（もう一度 10 回押すと戻ります）";
     t.on = "オン";
     t.off = "オフ";
     t.actMic = "マイクのミュート";
@@ -107,6 +109,7 @@ UiText makeJapanese() {
     t.stPerfUnknown = "表示を切り替えます";
     t.stDash = "ダッシュボードを開きます";
     t.stOriginal = "元の 1 回押し（開く・クリック）";
+    t.stOriginalHold = "元の長押し（ドラッグ・スクロール）";
     t.stRecenter = "今向いている方を正面にします";
     t.stMedia = "Chrome などで流している音楽";
     t.stEyeRecenter = "目の正面だけ合わせ直します";
@@ -217,7 +220,8 @@ UiText makeJapanese() {
     t.pressFirst = "1 回目";
     t.pressGapBox = "この間に押すと 2 回目";
     t.pressGapChip = "押さなければ、ここで「1 回押し」に決まる";
-    t.pressNote = "6 回以上押したときは、数え間違いを防ぐため何もしません";
+    t.pressNote = "6〜9 回・11 回以上押したときは、数え間違いを防ぐため何もしません";
+    t.pressPauseNote = "10 回押すと aux のショートカットを止め、aux は従来の動きになります（もう一度 10 回押すと戻ります）";
     t.soundTitle = "押したときの音";
     t.soundHint = "うまくいったときと失敗したときで違う音";
     t.hudTitle = "押したときのお知らせ";
@@ -358,6 +362,10 @@ UiText makeJapanese() {
     t.hudHandBack = "aux を従来の動きに戻しました";
     t.hudHandBackSub = "コントローラーが接続されていない間";
     t.hudShortcutsBack = "aux のショートカットに戻しました";
+    t.hudPaused = "aux のショートカットを止めました";
+    t.hudPausedSub = "もう一度 10 回押すと戻ります";
+    t.hudResumed = "aux のショートカットに戻しました";
+    t.hudResumedHandBackSub = "コントローラーが接続されるまでは従来の aux";
     return t;
 }
 
@@ -371,6 +379,7 @@ UiText makeEnglish() {
     t.statusRunning = "Running";
     t.statusStandby = "Standby";
     t.statusHandedBack = "Normal aux";
+    t.statusPaused = "Paused";
     t.statusStopped = "Stopped";
     t.tabAssign = "Assign";
     t.tabBrightness = "Brightness";
@@ -381,6 +390,7 @@ UiText makeEnglish() {
     t.footerSaved = "Changes apply instantly and are saved. ";
     t.footerBgOn = "The aux shortcuts keep working after you close this panel";
     t.footerBgOff = "When you close this panel, aux goes back to normal (one press opens the dashboard)";
+    t.footerPauseHint = "Press aux 10 times to pause the shortcuts and get normal aux back (10 more times to resume)";
     t.on = "On";
     t.off = "Off";
     t.actMic = "Mic mute";
@@ -415,6 +425,7 @@ UiText makeEnglish() {
     t.stPerfUnknown = "Shows or hides it";
     t.stDash = "Opens the SteamVR dashboard";
     t.stOriginal = "One normal press: open or click";
+    t.stOriginalHold = "Normal hold: drag or scroll";
     t.stRecenter = "Sets forward to where you face";
     t.stMedia = "Music playing in Chrome, etc.";
     t.stEyeRecenter = "Re-centers your gaze only";
@@ -525,7 +536,8 @@ UiText makeEnglish() {
     t.pressFirst = "1st press";
     t.pressGapBox = "Press here for a 2nd";
     t.pressGapChip = "No press: it becomes 1 press here";
-    t.pressNote = "Six or more presses do nothing, to avoid miscounts";
+    t.pressNote = "6 to 9 or 11+ presses do nothing, to avoid miscounts";
+    t.pressPauseNote = "10 presses pause the shortcuts and give aux back to SteamVR (press 10 times again to resume)";
     t.soundTitle = "Sound on press";
     t.soundHint = "Different sounds for success and failure";
     t.hudTitle = "Notice on press";
@@ -666,6 +678,10 @@ UiText makeEnglish() {
     t.hudHandBack = "aux is back to normal";
     t.hudHandBackSub = "While no controller is connected";
     t.hudShortcutsBack = "aux shortcuts are back";
+    t.hudPaused = "aux shortcuts paused";
+    t.hudPausedSub = "Press aux 10 times to resume";
+    t.hudResumed = "aux shortcuts resumed";
+    t.hudResumedHandBackSub = "Normal aux until a controller connects";
     return t;
 }
 

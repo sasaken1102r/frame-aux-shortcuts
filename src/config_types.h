@@ -21,7 +21,7 @@ enum class ActionType {
     PerfOverlayToggle,  ///< frame-perf-overlay の表示切り替え（SIGUSR1）
     DashboardOpen,      ///< ダッシュボードを開く（IVROverlay::ShowDashboard）
     Recenter,           ///< 視点のリセット（今向いている方を正面にする。IVRChaperone::ResetZeroPose。recenter.h）
-    OriginalAux,        ///< aux の元の動き（KEY_SELECT の押して離すを gpio-keys に書いて SteamVR に届ける。keymap.h）
+    OriginalAux,        ///< aux の元の動き（KEY_SELECT の押して離すを gpio-keys に書いて SteamVR に届ける。長押しでは離すまで押したまま。keymap.h・aux_hold.h）
     MediaPlayPause,     ///< Frame で流している音楽・動画の再生・一時停止（MPRIS。media_control.h）
     MediaNext,          ///< 次の曲（MPRIS の Next）
     MediaPrevious,      ///< 前の曲（MPRIS の Previous）
