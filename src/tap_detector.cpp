@@ -28,7 +28,8 @@ TapResult TapDetector::onSample(int64_t tUs, double wx, double wy, double wz) {
     TapResult result;
     if (havePrev_) {
         const int64_t dt = tUs - prevUs_;
-        if (dt <= 0) return result;  // 同じ時刻（か巻き戻り）の読み取りは使わない
+        // 同じ時刻（か巻き戻り）や、前の読み取りに近すぎる読み取りは使わない（前の読み取りを基準のまま次を待つ）
+        if (dt < kTapMinSampleGapUs) return result;
         // 間が空いた（読めなかった・メインループが止まっていた）ら、角加速度はつながらないので読み取りだけ最初から。
         // 途中の組は残す（組の区切りは最後のタップの時刻だけで決まるので、2 回目のあと止まっても 2 回で確定できる）
         if (dt > kTapMaxSampleGapUs) restart();

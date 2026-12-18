@@ -30,6 +30,11 @@ constexpr int64_t kTapMaxGapUs = 450000;
 constexpr int64_t kTapLockoutUs = 1000000;
 /** 読んだ間隔がこれより空いたら、途中の判定を捨てて最初から（µs）。 */
 constexpr int64_t kTapMaxSampleGapUs = 20000;
+/**
+ * 前の読み取りからこれより短い間の読み取りは使わない（µs）。角加速度は差を間で割るので、間が短いと小さな揺れでも大きく出る。
+ * 本体で、読むのが遅れたあとに 0.02 ms ほどで続けて読んだとき、喋る程度の揺れが 100〜700 rad/s² になってタップに数えていた。
+ */
+constexpr int64_t kTapMinSampleGapUs = 2000;
 
 /** 判定の結果。 */
 struct TapResult {
@@ -42,6 +47,7 @@ struct TapResult {
 /**
  * 2 回・3 回タップの判定。
  * - 山: 前の読み取りからの角加速度 |ω_i − ω_{i−1}| / dt が kTapPeakAngAccel を超えた。そこから kTapPeakHoldUs は次の山を探さない
+ * - 前の読み取りから kTapMinSampleGapUs 未満の読み取りは使わない（間が短いと角加速度が大きく出すぎる）
  * - 頭が止まっていたか: 山の kTapGateFromUs 前から kTapGateToUs 前までの |ω| の平均が kTapGateAngVel 未満なら、タップとして数える
  * - 組: 前のタップから kTapMinGapUs〜kTapMaxGapUs の間に来たタップは同じ組。来ないまま kTapMaxGapUs たったら組の回数で確定
  * - 3 回タップを使わないとき（setFireDoubleImmediately(true)）は、2 回目のタップでその場で確定する（待たない）

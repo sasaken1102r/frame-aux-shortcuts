@@ -85,6 +85,7 @@ constexpr int64_t kSampleMs = 1000;       ///< 明るさ・パススルーを読
 constexpr int64_t kAppsCheckMs = 2000;    ///< frame-perf-overlay の状態を読む間隔
 constexpr int64_t kPointerPollMs = 500;   ///< カーソルの判定に使う値（コントローラーの数など）・ヘッドセットをかぶっているかを読む間隔
 constexpr int64_t kTapSampleMs = kTapSamplePeriodUs / 1000;  ///< タップの判定のために姿勢を読む間隔（かぶっていて、タップを使う間だけ）
+constexpr int64_t kTapMaxReadUs = 1000;  ///< タップの判定のために姿勢を読むのにこれより長くかかったら、その読み取りは使わない（µs）
 constexpr int kMicFastMs = 1000;          ///< ミュートを読む間隔（ミュート中の表示か設定パネルが要るとき）
 constexpr int kMicSlowMs = 5000;          ///< ミュートを読む間隔（それ以外）
 /**
@@ -1439,11 +1440,19 @@ int runDaemon(const Options& options) {
             nextPointer = now + kPointerPollMs;
         }
         if (tapPolling && now >= nextTapSample) {
-            // 読めない（追跡が外れた）ときは飛ばす。間が空いたことは判定の側で分かる
+            // 読めない（追跡が外れた）ときは飛ばす。間が空いたことは判定の側で分かる。
+            // 読むのに時間がかかったとき（ときどき 2 ms ほどかかる）は、いつの姿勢か分からず角加速度がずれるので使わない
             double w[3] = {0, 0, 0};
-            if (vr.readHmdAngularVelocity(w)) daemon.handleTap(daemon.tapDetector().onSample(nowUs(), w[0], w[1], w[2]));
+            const int64_t readStart = nowUs();
+            const bool read = vr.readHmdAngularVelocity(w);
+            const int64_t readEnd = nowUs();
+            if (read && readEnd - readStart <= kTapMaxReadUs) {
+                daemon.handleTap(daemon.tapDetector().onSample(readEnd, w[0], w[1], w[2]));
+            }
             nextTapSample += kTapSampleMs;
-            if (nextTapSample <= now) nextTapSample = now + kTapSampleMs;  // 遅れたら今から数え直す
+            // 遅れたら、読み終えた今から数え直す（読む前の時刻で比べると、遅れたあとすぐもう一度読んでしまう）
+            const int64_t afterRead = nowMs();
+            if (nextTapSample <= afterRead) nextTapSample = afterRead + kTapSampleMs;
         }
         if (now >= nextSample) {
             daemon.sampleVr();

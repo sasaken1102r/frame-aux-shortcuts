@@ -1963,6 +1963,31 @@ void testTaps() {
         expect("タップ: 同じ時刻の読み取りは使わない", !same.onSample(0, 0, 0, 0).fired() && same.onSample(0, 0, 5, 0).taps == 0);
     }
     {
+        // 読むのが遅れて続けて読んだ（0.02 ms あと）とき、小さな揺れを山にしない（喋っているときの誤反応）
+        TapDetector d;
+        int64_t t = 0;
+        int fired = 0;
+        int counted = 0;
+        for (; t < 3000 * ms; t += kTapSamplePeriodUs) {
+            // 喋る程度の揺れ（|ω| 0.05 前後）。0.13 秒おきに、0.02 ms あとにもう一度読む（差 0.002 rad/s → 100 rad/s²）
+            const double wy = 0.05 + 0.002 * ((t / kTapSamplePeriodUs) % 2);
+            TapResult r = d.onSample(t, 0.02, wy, 0.0);
+            if (r.taps > 0) ++counted;
+            if (r.fired()) ++fired;
+            if ((t / kTapSamplePeriodUs) % 32 == 5) {
+                r = d.onSample(t + 20, 0.02, wy + 0.002, 0.0);
+                if (r.taps > 0) ++counted;
+                if (r.fired()) ++fired;
+            }
+        }
+        for (const int taps : feedTaps(d, t, t + 1000 * ms, {}, 0.02)) {  // 組の区切りまで流して、途中の組も確定させる
+            if (taps > 0) ++counted;
+        }
+        expect("タップ: 0.02 ms あとの続けての読み取りでは、小さな揺れを数えない", counted == 0 && fired == 0);
+        expect("タップ: そのあとも本物の 2 回タップは数える",
+               feedTaps(d, t, t + 1500 * ms, {t + 500 * ms, t + 752 * ms}) == std::vector<int>({2}));
+    }
+    {
         // 設定: 既定は none、書き出して読み直すと同じ
         const Config defaults;
         expect("設定の既定: 2 回・3 回タップは none（姿勢を読まない）",
